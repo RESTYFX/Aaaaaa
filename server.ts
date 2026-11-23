@@ -1175,9 +1175,61 @@ app.get('/api/speed-test', (_req: Request, res: Response) => {
   res.send(SPEED_TEST_PAYLOAD);
 });
 
+const VALID_SYMBOL_REGEX = /^[A-Za-z0-9_]{2,24}$/;
+
+// Fetch instant live spot tick for any symbol
+app.get('/api/spot', async (req: Request, res: Response) => {
+  const rawSymbol = String(req.query.symbol || 'R_100').trim();
+  const symbol = VALID_SYMBOL_REGEX.test(rawSymbol) ? rawSymbol : 'R_100';
+
+  let socket: WebSocket | null = null;
+  try {
+    socket = await openDerivWebSocket('1089');
+    const result = await sendAndWait(
+      socket,
+      {
+        ticks_history: symbol,
+        count: 1,
+        end: 'latest',
+        style: 'ticks',
+        req_id: 11,
+      },
+      4500
+    );
+
+    const prices = result?.history?.prices;
+    const times = result?.history?.times;
+    if (Array.isArray(prices) && prices.length > 0) {
+      const quote = Number(prices[prices.length - 1]);
+      const epoch = Array.isArray(times) && times.length > 0 ? Number(times[times.length - 1]) : Math.floor(Date.now() / 1000);
+      if (!isNaN(quote)) {
+        return res.json({
+          symbol,
+          quote,
+          epoch,
+          pip_size: typeof result.pip_size === 'number' ? result.pip_size : undefined,
+        });
+      }
+    }
+
+    return res.status(502).json({ error: 'Spot tick unavailable from Deriv' });
+  } catch (error: any) {
+    return res.status(502).json({ error: error?.message || 'Failed to fetch live spot' });
+  } finally {
+    if (socket) {
+      try {
+        socket.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+});
+
 // Fetch historical 1-minute candles for any volatility market
 app.get('/api/candles', async (req: Request, res: Response) => {
-  const symbol = (req.query.symbol as string) || 'R_100';
+  const rawSymbol = String(req.query.symbol || 'R_100').trim();
+  const symbol = VALID_SYMBOL_REGEX.test(rawSymbol) ? rawSymbol : 'R_100';
   const granularity = parseInt((req.query.granularity as string) || '60', 10);
   const count = Math.min(Math.max(parseInt((req.query.count as string) || '100', 10), 10), 300);
 
@@ -1233,7 +1285,8 @@ app.get('/api/candles', async (req: Request, res: Response) => {
 
 // Real-time SSE stream bridging Deriv WebSocket market ticks and 1-minute OHLC to the browser
 app.get('/api/ticks/stream', (req: Request, res: Response) => {
-  const symbol = (req.query.symbol as string) || 'R_100';
+  const rawSymbol = String(req.query.symbol || 'R_100').trim();
+  const symbol = VALID_SYMBOL_REGEX.test(rawSymbol) ? rawSymbol : 'R_100';
 
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
@@ -1244,10 +1297,15 @@ app.get('/api/ticks/stream', (req: Request, res: Response) => {
 
   let socket: WebSocket | null = null;
   let isClosed = false;
+  let pingTimer: NodeJS.Timeout | null = null;
 
   const cleanup = () => {
     if (isClosed) return;
     isClosed = true;
+    if (pingTimer) {
+      clearInterval(pingTimer);
+      pingTimer = null;
+    }
     if (socket) {
       try {
         socket.close();
@@ -1272,6 +1330,23 @@ app.get('/api/ticks/stream', (req: Request, res: Response) => {
         return;
       }
       socket = ws;
+
+      pingTimer = setInterval(() => {
+        if (isClosed) return;
+        try {
+          res.write(': keepalive\n\n');
+        } catch {
+          cleanup();
+          return;
+        }
+        if (socket && socket.readyState === WebSocket.OPEN) {
+          try {
+            socket.send(JSON.stringify({ ping: 1 }));
+          } catch {
+            // ignore
+          }
+        }
+      }, 15000);
 
       socket.on('message', (data: WebSocket.RawData) => {
         if (isClosed) return;

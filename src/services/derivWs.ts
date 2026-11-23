@@ -26,9 +26,11 @@ const DERIV_WS_ENDPOINTS = [
 
 export class DerivWebSocketService {
   private ws: WebSocket | null = null;
+  private marketWs: WebSocket | null = null;
   private userAppId: string = '33IM5dIMuFaBupAhk042L';
   private token: string = '';
   private pingIntervalId: any = null;
+  private marketPingIntervalId: any = null;
   private watchdogIntervalId: any = null;
   private handlers: DerivWsEventHandler = {};
   private currentSymbol: string = 'R_100';
@@ -36,6 +38,7 @@ export class DerivWebSocketService {
   private hasInitiatedConnection: boolean = false;
   private reconnectAttempts: number = 0;
   private currentEndpointIndex: number = 0;
+  private marketEndpointIndex: number = 0;
   private simIntervalId: any = null;
   private isSimulated: boolean = false;
   private lastSimQuote: number = 1245.5;
@@ -46,6 +49,7 @@ export class DerivWebSocketService {
   private isAuthorizedWs: boolean = false;
   private customWsUrl?: string;
   private sseSource: EventSource | null = null;
+  private sseSymbol: string = '';
 
   // Real-time signal strength & latency tracking
   private lastPingSentTime: number = 0;
@@ -54,9 +58,16 @@ export class DerivWebSocketService {
   // Network glitch & auto-searching state
   private isNetworkGlitch: boolean = false;
   private lastTickReceivedTime: number = Date.now();
+  private lastPureTickReceivedTime: number = Date.now();
+  private lastSymbolTickTime: Map<string, number> = new Map();
+  private lastCandleSubscribeSent: Map<string, number> = new Map();
+  private lastCandlesReceivedTime: Map<string, number> = new Map();
+  private candleFallbackTimers: Map<string, any> = new Map();
   private reconnectTimeoutId: any = null;
+  private marketReconnectTimeoutId: any = null;
   private hasInitializedWindowListeners: boolean = false;
   private messageQueue: object[] = [];
+  private marketMessageQueue: object[] = [];
   private userAccountId: string = '';
 
   constructor(appId: string = '33IM5dIMuFaBupAhk042L') {
@@ -271,11 +282,45 @@ export class DerivWebSocketService {
     this.watchdogIntervalId = setInterval(() => {
       if (this.isExplicitDisconnect || !this.hasInitiatedConnection) return;
 
-      const silentSec = (Date.now() - this.lastTickReceivedTime) / 1000;
+      const now = Date.now();
+      const silentSec = (now - this.lastTickReceivedTime) / 1000;
+      const pureTickSilentSec = (now - this.lastPureTickReceivedTime) / 1000;
       const isInternetOffline = typeof navigator !== 'undefined' && !navigator.onLine;
       const isSocketClosed = this.isSocketClosed();
 
-      // If system is disconnected or socket closed, apply backend refresh immediately!
+      // Ensure dedicated public market feed socket stays open independently of PAT OTP trading socket
+      if (!this.isSimulated && !isInternetOffline) {
+        const isMarketWsClosed = !this.marketWs || this.marketWs.readyState === WebSocket.CLOSED || this.marketWs.readyState === WebSocket.CLOSING;
+        const isMarketWsOpen = Boolean(this.marketWs && this.marketWs.readyState === WebSocket.OPEN);
+        if (isMarketWsClosed) {
+          this.connectMarketFeed();
+        } else if (isMarketWsOpen && pureTickSilentSec >= 12.0) {
+          // Live ticks stalled even if pings are succeeding: recycle public market feed & SSE without touching trading socket!
+          this.lastPureTickReceivedTime = now;
+          this.cleanupMarketWs();
+          this.connectMarketFeed();
+          this.startSSE(this.currentSymbol);
+        } else if (isMarketWsOpen && pureTickSilentSec >= 5.0) {
+          // Brief stall in live ticks: gently re-subscribe active tick streams & fetch candles if missing
+          this.sendMarket({ ticks: this.currentSymbol, subscribe: 1 });
+          const lastCandleAt = this.lastCandlesReceivedTime.get(this.currentSymbol) || 0;
+          if (!lastCandleAt || (now - lastCandleAt) > 15000) {
+            this.requestHistoricalCandles(this.currentSymbol, 60, 120);
+          }
+          if (this.activeMarkets && this.activeMarkets.length > 0) {
+            this.activeMarkets.forEach((sym) => {
+              if (sym !== this.currentSymbol) {
+                this.sendMarket({ ticks: sym, subscribe: 1 });
+              }
+            });
+          }
+          if (!this.sseSource || this.sseSymbol !== this.currentSymbol) {
+            this.startSSE(this.currentSymbol);
+          }
+        }
+      }
+
+      // If trading system is disconnected or socket closed, apply backend refresh immediately!
       if (isInternetOffline || isSocketClosed || (silentSec >= 20.0 && !this.isSimulated)) {
         networkEngine.reportWsDisconnected(
           isInternetOffline
@@ -293,7 +338,7 @@ export class DerivWebSocketService {
 
       // If feed has a brief pause in poor network (8-19s), gently re-subscribe ticks without dropping connection
       if (silentSec >= 8.0 && !this.isSimulated && !isSocketClosed) {
-        this.send({ ticks: this.currentSymbol, subscribe: 1 });
+        this.sendMarket({ ticks: this.currentSymbol, subscribe: 1 });
       }
     }, 1500);
   }
@@ -376,6 +421,8 @@ export class DerivWebSocketService {
     this.token = token.trim();
     this.isExplicitDisconnect = false;
     this.hasInitiatedConnection = true;
+    this.lastTickReceivedTime = Date.now();
+    this.lastPureTickReceivedTime = Date.now();
     this.stopSimulation();
 
     // If demo token, immediately boot live market simulation
@@ -385,14 +432,17 @@ export class DerivWebSocketService {
       return;
     }
 
-    // Clean up any existing socket without setting explicit disconnect flag
+    // Clean up any existing trading socket without tearing down dedicated market feed
     this.cleanupSocket();
     this.isExplicitDisconnect = false;
     this.hasInitiatedConnection = true;
     this.handlers.onConnectionChange?.('connecting');
 
-    // Start background SSE bridge to ensure instantaneous live ticks from Deriv
-    this.startSSE(this.currentSymbol);
+    // Keep dedicated public market-data WS and SSE bridge running continuously
+    this.connectMarketFeed();
+    if (!this.sseSource || this.sseSymbol !== this.currentSymbol) {
+      this.startSSE(this.currentSymbol);
+    }
 
     const numericAppId = this.getCleanNumericAppId();
     const endpoint = DERIV_WS_ENDPOINTS[this.currentEndpointIndex % DERIV_WS_ENDPOINTS.length];
@@ -424,7 +474,7 @@ export class DerivWebSocketService {
           }
         }
 
-        // Subscribe to public market ticks and 1-minute candles immediately
+        // Subscribe to public market ticks and 1-minute candles via dedicated market feed
         this.subscribeTicks(this.currentSymbol);
         this.subscribeCandles(this.currentSymbol, 60, 120);
 
@@ -451,8 +501,6 @@ export class DerivWebSocketService {
       };
 
       this.ws.onmessage = (event: MessageEvent) => {
-        this.lastTickReceivedTime = Date.now();
-        networkEngine.recordTickReceived();
         this.handleMessage(event.data);
       };
 
@@ -497,9 +545,254 @@ export class DerivWebSocketService {
     }
   }
 
+  private connectMarketFeed(): void {
+    if (typeof window === 'undefined' || this.isSimulated || this.isExplicitDisconnect || !this.hasInitiatedConnection) return;
+    if (
+      this.marketWs &&
+      (this.marketWs.readyState === WebSocket.OPEN || this.marketWs.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+
+    if (this.marketReconnectTimeoutId) {
+      clearTimeout(this.marketReconnectTimeoutId);
+      this.marketReconnectTimeoutId = null;
+    }
+
+    const endpoint = DERIV_WS_ENDPOINTS[this.marketEndpointIndex % DERIV_WS_ENDPOINTS.length];
+    const url = `${endpoint}?app_id=1089&l=EN&brand=deriv`;
+
+    try {
+      const mWs = new WebSocket(url);
+      this.marketWs = mWs;
+
+      mWs.onopen = () => {
+        if (this.marketWs !== mWs) return;
+        this.lastPureTickReceivedTime = Date.now();
+        this.lastTickReceivedTime = Date.now();
+
+        if (this.marketPingIntervalId) clearInterval(this.marketPingIntervalId);
+        this.marketPingIntervalId = setInterval(() => {
+          if (this.marketWs && this.marketWs.readyState === WebSocket.OPEN) {
+            try {
+              this.marketWs.send(JSON.stringify({ ping: 1 }));
+            } catch {}
+          }
+        }, 10000);
+
+        // Discard redundant queued subscribe/forget commands for currentSymbol so we never send a burst of forget_all/AlreadySubscribed
+        const extraQueue: object[] = [];
+        while (this.marketMessageQueue.length > 0) {
+          const msg = this.marketMessageQueue.shift() as any;
+          if (!msg) continue;
+          if (msg.forget_all === 'candles' || msg.forget_all === 'ticks') continue;
+          if (msg.ticks === this.currentSymbol || msg.ticks_history === this.currentSymbol) continue;
+          extraQueue.push(msg);
+        }
+
+        // Subscribe active symbol & all selected markets on dedicated public feed cleanly
+        try {
+          mWs.send(JSON.stringify({ ticks: this.currentSymbol, subscribe: 1 }));
+          this.lastCandleSubscribeSent.set(this.currentSymbol, Date.now());
+          mWs.send(
+            JSON.stringify({
+              ticks_history: this.currentSymbol,
+              adjust_start_time: 1,
+              count: 120,
+              end: 'latest',
+              style: 'candles',
+              granularity: 60,
+              subscribe: 1,
+              req_id: 150,
+            })
+          );
+          this.scheduleCandleFallback(this.currentSymbol, 60, 120);
+          if (this.activeMarkets && this.activeMarkets.length > 0) {
+            this.activeMarkets.forEach((sym) => {
+              if (sym !== this.currentSymbol) {
+                mWs.send(JSON.stringify({ ticks: sym, subscribe: 1 }));
+                mWs.send(
+                  JSON.stringify({
+                    ticks_history: sym,
+                    adjust_start_time: 1,
+                    count: 100,
+                    end: 'latest',
+                    style: 'candles',
+                    granularity: 60,
+                  })
+                );
+              }
+            });
+          }
+          for (const extra of extraQueue) {
+            if (mWs.readyState === WebSocket.OPEN) {
+              mWs.send(JSON.stringify(extra));
+            }
+          }
+        } catch {}
+      };
+
+      mWs.onmessage = (event: MessageEvent) => {
+        this.handleMessage(event.data);
+      };
+
+      mWs.onerror = () => {
+        // handled by onclose
+      };
+
+      mWs.onclose = () => {
+        if (this.marketPingIntervalId) {
+          clearInterval(this.marketPingIntervalId);
+          this.marketPingIntervalId = null;
+        }
+        if (this.marketWs === mWs) {
+          this.marketWs = null;
+        }
+        if (!this.isExplicitDisconnect && !this.isSimulated && this.hasInitiatedConnection && !this.marketReconnectTimeoutId) {
+          this.marketEndpointIndex = (this.marketEndpointIndex + 1) % DERIV_WS_ENDPOINTS.length;
+          this.marketReconnectTimeoutId = setTimeout(() => {
+            this.marketReconnectTimeoutId = null;
+            this.connectMarketFeed();
+          }, 1200);
+        }
+      };
+    } catch {
+      if (!this.isExplicitDisconnect && !this.isSimulated && this.hasInitiatedConnection && !this.marketReconnectTimeoutId) {
+        this.marketReconnectTimeoutId = setTimeout(() => {
+          this.marketReconnectTimeoutId = null;
+          this.connectMarketFeed();
+        }, 1500);
+      }
+    }
+  }
+
+  private cleanupMarketWs(): void {
+    if (this.marketReconnectTimeoutId) {
+      clearTimeout(this.marketReconnectTimeoutId);
+      this.marketReconnectTimeoutId = null;
+    }
+    if (this.marketPingIntervalId) {
+      clearInterval(this.marketPingIntervalId);
+      this.marketPingIntervalId = null;
+    }
+    this.marketMessageQueue = [];
+    if (this.marketWs) {
+      try {
+        this.marketWs.onopen = null;
+        this.marketWs.onmessage = null;
+        this.marketWs.onerror = null;
+        this.marketWs.onclose = null;
+        this.marketWs.close();
+      } catch {}
+      this.marketWs = null;
+    }
+  }
+
+  private sendMarket(data: object): void {
+    if (this.marketWs && this.marketWs.readyState === WebSocket.OPEN) {
+      try {
+        this.marketWs.send(JSON.stringify(data));
+        return;
+      } catch {
+        // fall through to queue + ws fallback
+      }
+    }
+    // Queue onto dedicated public market socket (only if not redundant currentSymbol setup handled by onopen)
+    if (this.marketMessageQueue.length < 60) {
+      this.marketMessageQueue.push(data);
+    }
+    this.connectMarketFeed();
+
+    // Also bridge over main ws whenever it is open (non-subscribed ticks_history or single-symbol ticks) so chart never blocks on marketWs handshake
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify(data));
+      } catch {}
+    }
+  }
+
+  private scheduleCandleFallback(symbol: string, granularity = 60, count = 120): void {
+    const existingTimer = this.candleFallbackTimers.get(symbol);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+    }
+    const requestedAt = Date.now();
+    const timer = setTimeout(() => {
+      this.candleFallbackTimers.delete(symbol);
+      if (this.isExplicitDisconnect || this.isSimulated) return;
+      const lastReceived = this.lastCandlesReceivedTime.get(symbol) || 0;
+      if (lastReceived >= requestedAt) return;
+
+      // 1. Try authenticated/main WebSocket directly (works reliably on OTP and standard WS connections)
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        try {
+          this.ws.send(
+            JSON.stringify({
+              ticks_history: symbol,
+              adjust_start_time: 1,
+              count,
+              end: 'latest',
+              style: 'candles',
+              granularity,
+              subscribe: 1,
+              req_id: 153,
+            })
+          );
+          this.ws.send(JSON.stringify({ ticks: symbol, subscribe: 1 }));
+        } catch {}
+      }
+
+      // 2. Also open a lightweight direct one-shot fallback on alternate Deriv WS endpoint
+      if (typeof window !== 'undefined') {
+        const altEndpoint = DERIV_WS_ENDPOINTS[(this.marketEndpointIndex + 1) % DERIV_WS_ENDPOINTS.length];
+        const altUrl = `${altEndpoint}?app_id=1089&l=EN&brand=deriv`;
+        try {
+          const tempWs = new WebSocket(altUrl);
+          const killTimer = setTimeout(() => {
+            try { tempWs.close(); } catch {}
+          }, 6000);
+          tempWs.onopen = () => {
+            try {
+              tempWs.send(
+                JSON.stringify({
+                  ticks_history: symbol,
+                  adjust_start_time: 1,
+                  count,
+                  end: 'latest',
+                  style: 'candles',
+                  granularity,
+                  req_id: 154,
+                })
+              );
+            } catch {
+              clearTimeout(killTimer);
+              try { tempWs.close(); } catch {}
+            }
+          };
+          tempWs.onmessage = (ev: MessageEvent) => {
+            try {
+              const msg = JSON.parse(ev.data);
+              if (msg.msg_type === 'candles' && Array.isArray(msg.candles) && msg.candles.length > 0) {
+                this.handleMessage(ev.data);
+                clearTimeout(killTimer);
+                try { tempWs.close(); } catch {}
+              }
+            } catch {}
+          };
+          tempWs.onerror = () => {
+            clearTimeout(killTimer);
+            try { tempWs.close(); } catch {}
+          };
+        } catch {}
+      }
+    }, 1800);
+    this.candleFallbackTimers.set(symbol, timer);
+  }
+
   private startSSE(symbol: string): void {
     if (typeof window === 'undefined' || typeof EventSource === 'undefined') return;
     this.stopSSE();
+    this.sseSymbol = symbol;
     try {
       this.sseSource = new EventSource(`/api/ticks/stream?symbol=${encodeURIComponent(symbol)}`);
       this.sseSource.onmessage = (event) => {
@@ -525,6 +818,7 @@ export class DerivWebSocketService {
         // ignore
       }
       this.sseSource = null;
+      this.sseSymbol = '';
     }
   }
 
@@ -623,7 +917,6 @@ export class DerivWebSocketService {
 
   private cleanupSocket(): void {
     this.stopPing();
-    this.stopSSE();
     if (this.ws) {
       try {
         this.ws.onopen = null;
@@ -665,9 +958,17 @@ export class DerivWebSocketService {
       clearTimeout(this.reconnectTimeoutId);
       this.reconnectTimeoutId = null;
     }
+    for (const timer of this.candleFallbackTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.candleFallbackTimers.clear();
+    this.lastCandleSubscribeSent.clear();
+    this.lastCandlesReceivedTime.clear();
     inBuiltSearcher.stopSearching();
     this.stopPing();
+    this.stopSSE();
     this.stopSimulation();
+    this.cleanupMarketWs();
     this.cleanupSocket();
     if (notifyState) {
       this.handlers.onConnectionChange?.('disconnected');
@@ -708,15 +1009,21 @@ export class DerivWebSocketService {
     if (this.isSimulated) {
       return;
     }
-    // Forget existing ticks if any
-    this.send({
-      forget_all: 'ticks',
-    });
-    this.send({
+    if (!this.hasInitiatedConnection && (!this.ws || this.ws.readyState !== WebSocket.OPEN)) {
+      this.hasInitiatedConnection = true;
+      this.isExplicitDisconnect = false;
+    }
+    // Keep multi-market tick streams intact; only clear old single-symbol tick if single market
+    if (symbolChanged && (!this.activeMarkets || this.activeMarkets.length <= 1)) {
+      this.sendMarket({
+        forget_all: 'ticks',
+      });
+    }
+    this.sendMarket({
       ticks: symbol,
       subscribe: 1,
     });
-    if (symbolChanged && this.sseSource) {
+    if (symbolChanged || !this.sseSource || this.sseSymbol !== symbol) {
       this.startSSE(symbol);
     }
   }
@@ -728,21 +1035,45 @@ export class DerivWebSocketService {
       this.generateSimulatedCandles(symbol, count);
       return;
     }
-    // Forget existing candles subscription if any
-    this.send({
-      forget_all: 'candles',
-    });
-    this.send({
-      ticks_history: symbol,
-      adjust_start_time: 1,
-      count: count,
-      end: 'latest',
-      style: 'candles',
-      granularity: granularity,
-      subscribe: 1,
-      req_id: 150,
-    });
-    if (symbolChanged && this.sseSource) {
+    if (!this.hasInitiatedConnection && (!this.ws || this.ws.readyState !== WebSocket.OPEN)) {
+      this.hasInitiatedConnection = true;
+      this.isExplicitDisconnect = false;
+    }
+    const now = Date.now();
+    const lastSentAt = this.lastCandleSubscribeSent.get(symbol) || 0;
+    const isMarketOpen = Boolean(this.marketWs && this.marketWs.readyState === WebSocket.OPEN);
+
+    // Avoid sending redundant forget_all/ticks_history bursts within 900ms for the same symbol
+    if (!symbolChanged && now - lastSentAt < 900) {
+      return;
+    }
+    this.lastCandleSubscribeSent.set(symbol, now);
+
+    if (symbolChanged) {
+      this.sendMarket({
+        forget_all: 'candles',
+      });
+    }
+
+    if (isMarketOpen || (this.ws && this.ws.readyState === WebSocket.OPEN)) {
+      this.sendMarket({
+        ticks_history: symbol,
+        adjust_start_time: 1,
+        count: count,
+        end: 'latest',
+        style: 'candles',
+        granularity: granularity,
+        subscribe: 1,
+        req_id: 150,
+      });
+    } else {
+      // Ensure dedicated public market feed is connecting (onopen will send the clean subscription)
+      this.connectMarketFeed();
+    }
+
+    this.scheduleCandleFallback(symbol, granularity, count);
+
+    if (symbolChanged || !this.sseSource || this.sseSymbol !== symbol) {
       this.startSSE(symbol);
     }
   }
@@ -758,15 +1089,13 @@ export class DerivWebSocketService {
       return;
     }
 
-    // Subscribe to each market ticks (Deriv supports concurrent tick streams for up to 50 symbols)
+    // Subscribe to each market ticks on dedicated public market WS (supports up to 50 concurrent streams)
     symbols.forEach((sym) => {
-      this.send({
+      this.sendMarket({
         ticks: sym,
         subscribe: 1,
       });
-      // Fetch historical 1m candles as a one-off request (WITHOUT subscribe: 1)
-      // so Deriv does not reject concurrent candle subscriptions
-      this.send({
+      this.sendMarket({
         ticks_history: sym,
         adjust_start_time: 1,
         count: 100,
@@ -870,8 +1199,9 @@ export class DerivWebSocketService {
     }
 
     const socket = this.ws;
-    const reqIdProp = Math.floor(200000 + Math.random() * 700000);
-    const reqIdBuy = reqIdProp + 1;
+    const reqIdDirectBuy = Math.floor(200000 + Math.random() * 600000);
+    const reqIdProp = reqIdDirectBuy + 1;
+    const reqIdBuy = reqIdDirectBuy + 2;
     const timeout = params.timeoutMs || 8000;
 
     return new Promise((resolve, reject) => {
@@ -883,6 +1213,25 @@ export class DerivWebSocketService {
         socket.removeEventListener('message', messageListener);
       };
 
+      const sendProposalFallback = () => {
+        const propPayload: any = {
+          proposal: 1,
+          contract_type: params.contractType,
+          currency: params.currency || 'USD',
+          amount: params.amount,
+          basis: 'stake',
+          duration: params.duration || 1,
+          duration_unit: params.durationUnit || 'm',
+          req_id: reqIdProp,
+        };
+        if (this.isPatSession) {
+          propPayload.underlying_symbol = params.symbol;
+        } else {
+          propPayload.symbol = params.symbol;
+        }
+        socket.send(JSON.stringify(propPayload));
+      };
+
       timer = setTimeout(() => {
         cleanup();
         reject(new Error(`Broker order timed out after ${timeout / 1000} seconds`));
@@ -891,7 +1240,23 @@ export class DerivWebSocketService {
       const messageListener = (event: MessageEvent) => {
         try {
           const data = JSON.parse(event.data);
-          if (data.req_id === reqIdProp) {
+          if (data.req_id === reqIdDirectBuy) {
+            if (data.error) {
+              // Fall back automatically to two-step proposal -> buy if direct buy isn't supported on this account/endpoint
+              sendProposalFallback();
+              return;
+            }
+            if (data.buy && data.buy.contract_id) {
+              cleanup();
+              this.subscribeProposalOpenContract(data.buy.contract_id);
+              resolve({
+                proposal: { proposal: { ask_price: data.buy.buy_price, payout: data.buy.payout } },
+                buy: data,
+              });
+              return;
+            }
+            sendProposalFallback();
+          } else if (data.req_id === reqIdProp) {
             if (data.error) {
               cleanup();
               reject(new Error(data.error.message || 'Deriv proposal rejected'));
@@ -930,22 +1295,27 @@ export class DerivWebSocketService {
 
       socket.addEventListener('message', messageListener);
 
-      const propPayload: any = {
-        proposal: 1,
-        contract_type: params.contractType,
-        currency: params.currency || 'USD',
-        amount: params.amount,
-        basis: 'stake',
-        duration: params.duration || 1,
-        duration_unit: params.durationUnit || 'm',
-        req_id: reqIdProp,
-      };
-      if (this.isPatSession) {
-        propPayload.underlying_symbol = params.symbol;
+      if (!this.isPatSession) {
+        // Fast single-roundtrip direct buy via Deriv WS v3 parameters
+        socket.send(
+          JSON.stringify({
+            buy: 1,
+            price: Math.max(params.amount, Number((params.amount * 2).toFixed(2))),
+            parameters: {
+              amount: params.amount,
+              basis: 'stake',
+              contract_type: params.contractType,
+              currency: params.currency || 'USD',
+              duration: params.duration || 1,
+              duration_unit: params.durationUnit || 'm',
+              symbol: params.symbol,
+            },
+            req_id: reqIdDirectBuy,
+          })
+        );
       } else {
-        propPayload.symbol = params.symbol;
+        sendProposalFallback();
       }
-      socket.send(JSON.stringify(propPayload));
     });
   }
 
@@ -971,7 +1341,7 @@ export class DerivWebSocketService {
       this.generateSimulatedCandles(symbol, count);
       return;
     }
-    this.send({
+    this.sendMarket({
       ticks_history: symbol,
       adjust_start_time: 1,
       count: count,
@@ -980,6 +1350,107 @@ export class DerivWebSocketService {
       granularity: granularity,
       req_id: 151,
     });
+  }
+
+  public async fetchLiveSpot(symbol: string, timeoutMs = 1800): Promise<number | null> {
+    if (this.isSimulated) {
+      return this.simQuotes.get(symbol) ?? this.lastSimQuote ?? null;
+    }
+
+    const reqId = Math.floor(800000 + Math.random() * 150000);
+    const tryWsQuery = (sock: WebSocket): Promise<number | null> =>
+      new Promise((resolve) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          sock.removeEventListener('message', listener);
+          resolve(null);
+        }, timeoutMs);
+
+        const listener = (event: MessageEvent) => {
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg.req_id === reqId) {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              sock.removeEventListener('message', listener);
+              const prices = msg.history?.prices;
+              const times = msg.history?.times;
+              if (Array.isArray(prices) && prices.length > 0) {
+                const quote = Number(prices[prices.length - 1]);
+                const epoch = Array.isArray(times) && times.length > 0 ? Number(times[times.length - 1]) : Math.floor(Date.now() / 1000);
+                if (!isNaN(quote)) {
+                  resolve(quote);
+                  this.lastPureTickReceivedTime = Date.now();
+                  this.lastTickReceivedTime = Date.now();
+                  this.lastSymbolTickTime.set(symbol, Date.now());
+                  this.lastSimQuote = quote;
+                  this.handlers.onTick?.({ epoch, quote, symbol });
+                  return;
+                }
+              }
+              resolve(null);
+            }
+          } catch {
+            // ignore
+          }
+        };
+
+        sock.addEventListener('message', listener);
+        try {
+          sock.send(
+            JSON.stringify({
+              ticks_history: symbol,
+              count: 1,
+              end: 'latest',
+              style: 'ticks',
+              req_id: reqId,
+            })
+          );
+        } catch {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            sock.removeEventListener('message', listener);
+            resolve(null);
+          }
+        }
+      });
+
+    // 1. Prefer existing open dedicated public market WS
+    if (this.marketWs && this.marketWs.readyState === WebSocket.OPEN) {
+      const q = await tryWsQuery(this.marketWs);
+      if (q !== null) return q;
+    }
+
+    // 2. Try REST /api/spot proxy
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const res = await fetch(`/api/spot?symbol=${encodeURIComponent(symbol)}`, {
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const json = await res.json();
+        const quote = Number(json?.quote);
+        if (!isNaN(quote) && quote > 0) {
+          const epoch = Number(json?.epoch) || Math.floor(Date.now() / 1000);
+          this.lastPureTickReceivedTime = Date.now();
+          this.lastTickReceivedTime = Date.now();
+          this.lastSymbolTickTime.set(symbol, Date.now());
+          this.lastSimQuote = quote;
+          this.handlers.onTick?.({ epoch, quote, symbol });
+          return quote;
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    return null;
   }
 
   private send(data: object): void {
@@ -1046,6 +1517,21 @@ export class DerivWebSocketService {
           this.handlers.onBuyResult?.({
             success: false,
             error: data.error.message || 'Purchase rejected by Deriv.',
+          });
+        } else if (
+          data.echo_req?.ticks_history &&
+          (data.error.code === 'AlreadySubscribed' || /already\s*subscribed/i.test(data.error.message || ''))
+        ) {
+          // Subscription already exists, so request non-subscribed historical bars immediately
+          const sym = data.echo_req.ticks_history;
+          this.sendMarket({
+            ticks_history: sym,
+            adjust_start_time: 1,
+            count: data.echo_req.count || 120,
+            end: 'latest',
+            style: 'candles',
+            granularity: data.echo_req.granularity || 60,
+            req_id: 151,
           });
         }
         return;
@@ -1121,7 +1607,11 @@ export class DerivWebSocketService {
             const quote = Number(t.quote);
             const epoch = Number(t.epoch);
             if (!isNaN(quote) && !isNaN(epoch)) {
-              this.lastTickReceivedTime = Date.now();
+              const now = Date.now();
+              const sym = t.symbol || this.currentSymbol;
+              this.lastTickReceivedTime = now;
+              this.lastPureTickReceivedTime = now;
+              this.lastSymbolTickTime.set(sym, now);
               networkEngine.recordTickReceived();
               if (this.isNetworkGlitch) {
                 this.clearNetworkGlitch();
@@ -1130,7 +1620,7 @@ export class DerivWebSocketService {
               this.handlers.onTick?.({
                 epoch,
                 quote,
-                symbol: t.symbol || this.currentSymbol,
+                symbol: sym,
                 ask: t.ask ? Number(t.ask) : undefined,
                 bid: t.bid ? Number(t.bid) : undefined,
               });
@@ -1142,7 +1632,8 @@ export class DerivWebSocketService {
         case 'candles': {
           const rawCandles = data.candles;
           if (Array.isArray(rawCandles) && rawCandles.length > 0) {
-            this.lastTickReceivedTime = Date.now();
+            const now = Date.now();
+            this.lastTickReceivedTime = now;
             networkEngine.recordTickReceived();
             if (this.isNetworkGlitch) {
               this.clearNetworkGlitch();
@@ -1155,6 +1646,12 @@ export class DerivWebSocketService {
               close: Number(c.close),
             }));
             const sym = data.echo_req?.ticks_history || this.currentSymbol;
+            this.lastCandlesReceivedTime.set(sym, now);
+            const fbTimer = this.candleFallbackTimers.get(sym);
+            if (fbTimer) {
+              clearTimeout(fbTimer);
+              this.candleFallbackTimers.delete(sym);
+            }
             if (mapped.length > 0) {
               this.lastSimQuote = mapped[mapped.length - 1].close;
             }
@@ -1166,7 +1663,12 @@ export class DerivWebSocketService {
         case 'ohlc': {
           const o = data.ohlc;
           if (o && (typeof o.close === 'number' || !isNaN(Number(o.close)))) {
+            const now = Date.now();
             const close = Number(o.close);
+            const sym = o.symbol || this.currentSymbol;
+            this.lastTickReceivedTime = now;
+            this.lastPureTickReceivedTime = now;
+            networkEngine.recordTickReceived();
             this.lastSimQuote = close;
             this.handlers.onOhlc?.({
               epoch: Number(o.epoch),
@@ -1176,7 +1678,7 @@ export class DerivWebSocketService {
               close: close,
               open_time: o.open_time ? Number(o.open_time) : Number(o.epoch),
               granularity: o.granularity ? Number(o.granularity) : 60,
-              symbol: o.symbol || this.currentSymbol,
+              symbol: sym,
             });
           }
           break;
@@ -1248,17 +1750,22 @@ export class DerivWebSocketService {
         case 'proposal_open_contract': {
           const poc = data.proposal_open_contract;
           if (poc) {
+            const toOptNum = (v: unknown): number | undefined => {
+              if (v === undefined || v === null || v === '') return undefined;
+              const n = Number(v);
+              return Number.isFinite(n) ? n : undefined;
+            };
             const hasExplicitStatus = poc.status === 'won' || poc.status === 'lost';
-            const sellPrice = typeof poc.sell_price === 'number' ? Number(poc.sell_price) : 0;
-            const buyPrice = typeof poc.buy_price === 'number' ? Number(poc.buy_price) : 0;
-            const profit = typeof poc.profit === 'number'
-              ? Number(poc.profit)
-              : (sellPrice - buyPrice);
+            const sellPrice = toOptNum(poc.sell_price) ?? 0;
+            const buyPrice = toOptNum(poc.buy_price) ?? 0;
+            const payoutVal = toOptNum(poc.payout) ?? 0;
+            const parsedProfit = toOptNum(poc.profit);
+            let profit = parsedProfit !== undefined ? parsedProfit : (sellPrice - buyPrice);
 
             // A contract from Deriv is genuinely finished only when status is explicitly 'won'/'lost'
             // or when is_sold is 1 with settled payout/sell_price
             let status: 'won' | 'lost' | 'open' = 'open';
-            if (poc.status === 'won' || (poc.is_sold === 1 && (profit > 0 || sellPrice > buyPrice))) {
+            if (poc.status === 'won' || (poc.is_sold === 1 && (profit > 0 || (sellPrice > 0 && sellPrice > buyPrice)))) {
               status = 'won';
             } else if (poc.status === 'lost' || (poc.is_sold === 1 && hasExplicitStatus && profit <= 0)) {
               status = 'lost';
@@ -1268,6 +1775,18 @@ export class DerivWebSocketService {
               status = 'open';
             } else {
               status = 'open';
+            }
+
+            if (status === 'won' && profit <= 0) {
+              if (sellPrice > buyPrice) {
+                profit = Number((sellPrice - buyPrice).toFixed(2));
+              } else if (payoutVal > buyPrice && buyPrice > 0) {
+                profit = Number((payoutVal - buyPrice).toFixed(2));
+              } else if (buyPrice > 0) {
+                profit = Number((buyPrice * 0.84).toFixed(2));
+              }
+            } else if (status === 'lost' && profit >= 0 && buyPrice > 0) {
+              profit = -Number(buyPrice.toFixed(2));
             }
 
             const rawEntry = poc.entry_spot !== undefined && poc.entry_spot !== null
@@ -1305,8 +1824,8 @@ export class DerivWebSocketService {
               symbol: resolvedSymbol || this.currentSymbol,
               symbolName: resolvedSymbolName,
               contractType: poc.contract_type || 'CALL',
-              stake: Number(poc.buy_price) || 0,
-              payout: Number(poc.payout) || 0,
+              stake: buyPrice,
+              payout: payoutVal,
               profit: status === 'open' ? 0 : Number(profit.toFixed(2)),
               currentSpot: rawCurrent,
               currentProfit: Number(profit.toFixed(2)),
@@ -1489,6 +2008,15 @@ export class DerivWebSocketService {
 
     const expiryMin = params.duration_unit === 'm' ? Math.max(1, Math.round(params.duration || 1)) : 1;
 
+    const fmtSimSpot = (val: number, sym: string): string => {
+      const s = (sym || '').toUpperCase();
+      const dec = s === 'R_50' ? 4 : (s === 'R_10' || s === 'R_25') ? 3 : s.startsWith('STPRNG') ? 1 : 2;
+      const str = String(val);
+      const dot = str.indexOf('.');
+      const nat = dot >= 0 ? Math.min(5, str.length - dot - 1) : 0;
+      return val.toFixed(Math.max(dec, nat));
+    };
+
     const openTrade: TradeRecord = {
       id: String(dummyContractId),
       contractId: dummyContractId,
@@ -1501,8 +2029,8 @@ export class DerivWebSocketService {
       status: 'open',
       purchaseTime: Date.now(),
       entrySpot: entrySpot,
-      entryBarrier: entrySpot.toFixed(2),
-      barrier: entrySpot.toFixed(2),
+      entryBarrier: fmtSimSpot(entrySpot, params.symbol),
+      barrier: fmtSimSpot(entrySpot, params.symbol),
       durationMinutes: params.duration_unit === 'm' ? expiryMin : undefined,
     };
 
@@ -1515,11 +2043,11 @@ export class DerivWebSocketService {
       const exitSpot = this.simQuotes.get(params.symbol) || this.lastSimQuote;
       let won = false;
       if (params.contract_type === 'CALL') {
-        won = exitSpot >= entrySpot;
+        won = exitSpot > entrySpot;
       } else if (params.contract_type === 'PUT') {
-        won = exitSpot <= entrySpot;
+        won = exitSpot < entrySpot;
       } else {
-        won = exitSpot >= entrySpot;
+        won = exitSpot > entrySpot;
       }
 
       const payout = won ? Number((params.amount * 1.84).toFixed(2)) : 0;
@@ -1528,7 +2056,7 @@ export class DerivWebSocketService {
       const settledTrade: TradeRecord = {
         ...openTrade,
         exitSpot: exitSpot,
-        exitBarrier: exitSpot.toFixed(2),
+        exitBarrier: fmtSimSpot(exitSpot, params.symbol),
         sellTime: Date.now(),
         payout: payout > 0 ? payout : openTrade.payout,
         profit: profit,

@@ -60,11 +60,16 @@ interface TradingSectionProps {
   isInVirtualHook?: boolean;
   virtualHookLossCount?: number;
   realConsecutiveLosses?: number;
+  isInVirtualShift?: boolean;
+  virtualShiftRealLosses?: number;
+  virtualShiftLossCount?: number;
   isInVirtualSwitch?: boolean;
   currentVirtualSwitchStage?: number;
   virtualSwitchStageProfit?: number;
   isInVirtualCount?: boolean;
   virtualCountLosses?: number;
+  isInModeShiftVirtual?: boolean;
+  modeShiftVirtualLosses?: number;
   individualMultiMarketEnabled?: boolean;
   onToggleIndividualMultiMarket?: (enabled: boolean) => void;
   marketMartingaleStates?: Record<string, MarketMartingaleState>;
@@ -110,11 +115,16 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
   isInVirtualHook = false,
   virtualHookLossCount = 0,
   realConsecutiveLosses = 0,
+  isInVirtualShift = false,
+  virtualShiftRealLosses = 0,
+  virtualShiftLossCount = 0,
   isInVirtualSwitch = false,
   currentVirtualSwitchStage = 1,
   virtualSwitchStageProfit = 0,
   isInVirtualCount = false,
   virtualCountLosses = 0,
+  isInModeShiftVirtual = false,
+  modeShiftVirtualLosses = 0,
   individualMultiMarketEnabled = false,
   onToggleIndividualMultiMarket = () => {},
   marketMartingaleStates = {},
@@ -197,12 +207,12 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
                   <span className="flex h-2 w-2 rounded-full bg-emerald-400 animate-ping" />
                   <span className="font-bold text-emerald-300">Continuous Trade Strategy Active</span>
                   <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                    {expiryMin}-Min Expiry (@ 58s / {settleLabel} Settle)
+                    {expiryMin}-Min Expiry (@ 59s / {settleLabel} Settle)
                   </span>
                 </div>
               </div>
               <p className="text-zinc-300 text-[11px] mt-1.5">
-                Continuously executes <strong>{expiryMin}-minute</strong> trades at <strong>58s</strong> based on the latest <strong>Change of Character (CHoCH)</strong>. If bullish CHoCH, the bot continuously buys (Rise/CALL) until a bearish CHoCH occurs, immediately flipping to selling (Fall/PUT). Settles at <strong>{settleLabel}</strong> with instant lot size recovery calculation on the next trade.
+                Continuously executes <strong>{expiryMin}-minute</strong> trades at <strong>59s</strong> based on the latest <strong>Change of Character (CHoCH)</strong>. If bullish CHoCH, the bot continuously buys (Rise/CALL) until a bearish CHoCH occurs, immediately flipping to selling (Fall/PUT). Settles at <strong>{settleLabel}</strong> — continuing with default stake on a win and applying Martingale on a loss.
               </p>
             </div>
           );
@@ -436,7 +446,84 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
             currency={currency}
           />
 
-          {/* 9. Trade Expiry (Row 5, Full Width) */}
+          {/* 9. Virtual Shift (Row 5, Full Width inside Trade Parameters) */}
+          {(() => {
+            const shiftEnabled = Boolean(params.virtualShiftEnabled);
+            const shiftThreshold = Math.max(1, params.virtualShiftThreshold ?? 3);
+            return (
+              <div
+                id="virtual-shift-card"
+                className={`col-span-2 p-2.5 sm:p-3 rounded-xl border transition-colors min-w-0 ${
+                  shiftEnabled && isInVirtualShift
+                    ? 'bg-purple-950/30 border-purple-500/50'
+                    : 'bg-zinc-950/60 border-zinc-800/80 focus-within:border-purple-500/60'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[11px] sm:text-xs font-semibold text-zinc-200">
+                      Virtual Shift
+                    </span>
+                    <span className={`text-[10px] font-mono font-bold ${shiftEnabled ? 'text-purple-400' : 'text-zinc-500'}`}>
+                      {shiftEnabled ? 'ON' : 'OFF'}
+                    </span>
+                    {shiftEnabled && (
+                      isInVirtualShift ? (
+                        <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/40 animate-pulse">
+                          Virtual Active ({virtualShiftLossCount} V-Loss{virtualShiftLossCount === 1 ? '' : 'es'} → Wait 1 Win)
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-400 border border-zinc-800">
+                          Real Losses: {virtualShiftRealLosses}/{shiftThreshold}
+                        </span>
+                      )
+                    )}
+                  </div>
+
+                  <button
+                    id="toggle-virtual-shift-btn"
+                    type="button"
+                    role="switch"
+                    aria-checked={shiftEnabled}
+                    onClick={() => onUpdateParams({ virtualShiftEnabled: !shiftEnabled })}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                      shiftEnabled ? 'bg-purple-600' : 'bg-zinc-700 hover:bg-zinc-600'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                        shiftEnabled ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {shiftEnabled && (
+                  <div className="mt-2 pt-2 border-t border-zinc-800/80 flex flex-wrap items-center justify-between gap-2">
+                    <label htmlFor="virtual-shift-threshold-input" className="text-[10px] sm:text-[11px] text-zinc-400">
+                      Consecutive Real Losses to Shift to Virtual (resumes Real on 1 Virtual Win):
+                    </label>
+                    <input
+                      id="virtual-shift-threshold-input"
+                      type="number"
+                      min="1"
+                      max="50"
+                      step="1"
+                      value={shiftThreshold}
+                      onChange={(e) => {
+                        const safeVal = Math.max(1, Math.min(50, Math.floor(Number(e.target.value)) || 1));
+                        onUpdateParams({ virtualShiftThreshold: safeVal });
+                      }}
+                      className="w-16 sm:w-20 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs font-mono font-bold text-center text-white focus:outline-none focus:ring-1 focus:ring-purple-500"
+                      placeholder="3"
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* 10. Trade Expiry (Row 6, Full Width) */}
           {(() => {
             const expiryMin = Math.max(1, Math.round(params.duration || 1));
             const settleLabel = expiryMin > 1 ? `${expiryMin - 1}m 59s` : '59s';
@@ -516,6 +603,8 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
           modeAccumulatedLoss={modeAccumulatedLoss}
           currentCalculatedStake={currentCalculatedStake}
           currency={currency}
+          isInModeShiftVirtual={isInModeShiftVirtual}
+          modeShiftVirtualLosses={modeShiftVirtualLosses}
         />
 
         {/* Virtual Switch and Virtual Count (Side-by-side: Virtual Switch left, Virtual Count opposite) */}
@@ -570,6 +659,10 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
               <span className="font-mono font-bold px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/50 animate-pulse">
                 Virtual Count ({virtualCountLosses}/{params.virtualCountThreshold ?? 3} Losses)
               </span>
+            ) : params.inInterModeEnabled && params.inInterModeVirtualCountEnabled && isInModeShiftVirtual && currentMode > 0 ? (
+              <span className="font-mono font-bold px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/50 animate-pulse">
+                Mode {currentMode} Virtual ({modeShiftVirtualLosses}/{params.inInterModeVirtualCountThreshold ?? 2} Losses)
+              </span>
             ) : params.virtualCountEnabled ? (
               <span className="font-mono font-bold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
                 Virtual Count (Trading Real)
@@ -600,6 +693,20 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
               </span>
             )}
 
+            {params.virtualShiftEnabled && (
+              <span
+                className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border ${
+                  isInVirtualShift
+                    ? 'bg-purple-500/20 text-purple-300 border-purple-500/50 animate-pulse'
+                    : 'bg-purple-500/10 text-purple-300 border-purple-500/30'
+                }`}
+              >
+                {isInVirtualShift
+                  ? `Virtual Shift (${virtualShiftLossCount} V-Loss${virtualShiftLossCount === 1 ? '' : 'es'} → Wait 1 Win)`
+                  : `Virtual Shift (${virtualShiftRealLosses}/${params.virtualShiftThreshold ?? 3} Real)`}
+              </span>
+            )}
+
             <span className="text-zinc-400 ml-1 sm:ml-2">Step:</span>
             <span className="font-mono font-bold text-zinc-300">
               {params.individualMultiMarketEnabled
@@ -624,7 +731,7 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
               </span>
             ) : null}
 
-            {params.pauseTradeEnabled !== false && (isPausedAwaitingSignal || cycleLossCount > 0 || currentMartingaleStep > 0 || (accumulatedLoss || 0) > 0 || (params.inInterModeEnabled && (currentMode > 0 || defaultModeLossCount > 0)) || isInVirtualCount) && (
+            {params.pauseTradeEnabled !== false && (isPausedAwaitingSignal || cycleLossCount > 0 || currentMartingaleStep > 0 || (accumulatedLoss || 0) > 0 || (params.inInterModeEnabled && (currentMode > 0 || defaultModeLossCount > 0)) || isInVirtualCount || isInModeShiftVirtual || isInVirtualShift) && (
               <span
                 className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border ${
                   isPausedAwaitingSignal

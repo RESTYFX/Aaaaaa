@@ -19,6 +19,8 @@ interface InInterModeMartingaleSectionProps {
   modeAccumulatedLoss?: number;
   currentCalculatedStake?: number;
   currency?: string;
+  isInModeShiftVirtual?: boolean;
+  modeShiftVirtualLosses?: number;
 }
 
 export const InInterModeMartingaleSection: React.FC<InInterModeMartingaleSectionProps> = ({
@@ -30,11 +32,14 @@ export const InInterModeMartingaleSection: React.FC<InInterModeMartingaleSection
   modeFirstStake = 0,
   modeAccumulatedLoss = 0,
   currentCalculatedStake = 0,
+  isInModeShiftVirtual = false,
+  modeShiftVirtualLosses = 0,
 }) => {
   const [isMaximized, setIsMaximized] = useState<boolean>(() => {
     return autoRecoveryStorage.loadInInterModeMaximized();
   });
   const [consecDraft, setConsecDraft] = useState<string | null>(null);
+  const [virtualCountDraft, setVirtualCountDraft] = useState<string | null>(null);
   const [modeDrafts, setModeDrafts] = useState<Record<string, string>>({});
 
   const handleToggleMaximize = (nextVal?: boolean) => {
@@ -45,6 +50,8 @@ export const InInterModeMartingaleSection: React.FC<InInterModeMartingaleSection
 
   const isEnabled = Boolean(params.inInterModeEnabled);
   const consecutivesToSwitch = params.consecutivesToSwitchMode ?? 3;
+  const isVirtualCountEnabled = Boolean(params.inInterModeVirtualCountEnabled);
+  const virtualCountThreshold = params.inInterModeVirtualCountThreshold ?? 2;
   const modes: InInterModeConfig[] = normalizeModesConfig(params.modesConfig);
 
   const handleUpdateMode = (index: number, field: 'inModeMartingale' | 'steps', value: number) => {
@@ -99,6 +106,11 @@ export const InInterModeMartingaleSection: React.FC<InInterModeMartingaleSection
                     Current: Mode {currentMode} ({inModeLossCount}/{consecutivesToSwitch}) • 1st: ${modeFirstStake.toFixed(2)} • Rem: ${modeAccumulatedLoss.toFixed(2)}
                     {currentCalculatedStake > 0 ? ` • Next: $${currentCalculatedStake.toFixed(2)}` : ''}
                   </>
+                ) : modeAccumulatedLoss > 0.01 ? (
+                  <>
+                    Current: Default • Rem: ${modeAccumulatedLoss.toFixed(2)}
+                    {currentCalculatedStake > 0 ? ` • Next: $${currentCalculatedStake.toFixed(2)}` : ''}
+                  </>
                 ) : (
                   'Current: Default'
                 )}
@@ -110,6 +122,21 @@ export const InInterModeMartingaleSection: React.FC<InInterModeMartingaleSection
               >
                 Max Mode: {Math.max(maxModeReached, currentMode) > 0 ? `Mode ${Math.max(maxModeReached, currentMode)}` : '0'}
               </span>
+              {isVirtualCountEnabled && (
+                <span
+                  id="in-inter-virtual-count-badge"
+                  className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded border shrink-0 ${
+                    isInModeShiftVirtual && currentMode > 0
+                      ? 'text-purple-200 bg-purple-500/25 border-purple-400/60 animate-pulse'
+                      : 'text-purple-300 bg-purple-500/10 border-purple-500/30'
+                  }`}
+                  title="Virtual Count triggered on Mode shift before trading Real stake"
+                >
+                  {isInModeShiftVirtual && currentMode > 0
+                    ? `Mode ${currentMode} Virtual: ${modeShiftVirtualLosses}/${virtualCountThreshold}`
+                    : `Shift Virtual: ${virtualCountThreshold}`}
+                </span>
+              )}
             </>
           )}
         </div>
@@ -207,6 +234,66 @@ export const InInterModeMartingaleSection: React.FC<InInterModeMartingaleSection
               />
               <span className="text-[10px] text-zinc-500 font-mono">losses</span>
             </div>
+          </div>
+
+          {/* Virtual Count (Triggers ONLY when shifting to a Mode) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-zinc-900/60 px-2.5 py-1.5 rounded-lg border border-zinc-800/70">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[11px] sm:text-xs font-semibold text-purple-300 truncate">
+                Virtual Count (On Mode Shift)
+              </span>
+              <button
+                id="toggle-in-inter-virtual-count-btn"
+                type="button"
+                role="switch"
+                aria-checked={isVirtualCountEnabled}
+                onClick={() => onUpdateParams({ inInterModeVirtualCountEnabled: !isVirtualCountEnabled })}
+                className={`relative inline-flex h-4 w-8 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                  isVirtualCountEnabled ? 'bg-purple-600' : 'bg-zinc-700 hover:bg-zinc-600'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                    isVirtualCountEnabled ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+              <span className={`text-[10px] font-mono font-bold ${isVirtualCountEnabled ? 'text-purple-400' : 'text-zinc-500'}`}>
+                {isVirtualCountEnabled ? 'ON' : 'OFF'}
+              </span>
+            </div>
+
+            {isVirtualCountEnabled && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <label htmlFor="in-inter-virtual-count-input" className="text-[10px] text-zinc-400 font-mono">
+                  Virtual Count:
+                </label>
+                <input
+                  id="in-inter-virtual-count-input"
+                  type="number"
+                  min="1"
+                  max="20"
+                  step="1"
+                  value={virtualCountDraft !== null ? virtualCountDraft : String(virtualCountThreshold)}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setVirtualCountDraft(raw);
+                    const parsed = parseInt(raw, 10);
+                    if (!isNaN(parsed) && parsed >= 1 && parsed <= 20) {
+                      onUpdateParams({ inInterModeVirtualCountThreshold: parsed });
+                    }
+                  }}
+                  onBlur={() => {
+                    const parsed = parseInt(virtualCountDraft ?? '', 10);
+                    const clamped = isNaN(parsed) ? virtualCountThreshold : Math.max(1, Math.min(20, parsed));
+                    setVirtualCountDraft(null);
+                    onUpdateParams({ inInterModeVirtualCountThreshold: clamped });
+                  }}
+                  className="w-14 bg-zinc-950 border border-purple-500/40 rounded px-2 py-0.5 text-xs font-mono font-bold text-center text-purple-200 focus:outline-none focus:ring-1 focus:ring-purple-500"
+                />
+                <span className="text-[10px] text-zinc-500 font-mono">losses</span>
+              </div>
+            )}
           </div>
 
           {/* Header for 10 Modes */}

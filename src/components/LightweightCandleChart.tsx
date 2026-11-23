@@ -450,7 +450,7 @@ export const LightweightCandleChart: React.FC<LightweightCandleChartProps> = ({
       lastLoadedSymbolRef.current = symbol;
       lastCandleCountRef.current = formattedData.length;
       lastFirstEpochRef.current = firstEpoch;
-      if (symbolChanged || isFirstLoadForInstance) {
+      if (symbolChanged || isFirstLoadForInstance || countDiff > 5) {
         if (chartInstanceRef.current) {
           chartInstanceRef.current.timeScale().fitContent();
         }

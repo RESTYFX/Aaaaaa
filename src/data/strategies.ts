@@ -16,7 +16,7 @@ export const TRADING_STRATEGIES: TradingStrategy[] = [
     name: 'Continuous Trade (CHoCH Reversal)',
     category: 'Trend',
     badge: 'Continuous 1-Min',
-    description: 'Continuously trades every 1-minute candle at 58s. Dictates buy on bullish Change of Character (CHoCH) or sell on bearish CHoCH, seamlessly switching direction as new CHoCH forms.',
+    description: 'Continuously trades every candle at 59s and settles at 59s. Dictates buy on bullish Change of Character (CHoCH) or sell on bearish CHoCH, seamlessly switching direction as new CHoCH forms. Continues with default stake on win and applies Martingale on loss.',
     defaultContractType: 'CALL',
     recommendedDuration: 1,
     recommendedMultiplier: 2.0,

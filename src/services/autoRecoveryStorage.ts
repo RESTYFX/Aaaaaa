@@ -124,6 +124,9 @@ export interface PersistedMartingaleState {
   modeAccumulatedLoss?: number;
   isInVirtualHook?: boolean;
   virtualHookLossCount?: number;
+  isInVirtualShift?: boolean;
+  virtualShiftRealLosses?: number;
+  virtualShiftLossCount?: number;
   isInVirtualSwitch?: boolean;
   currentVirtualSwitchStage?: number;
   virtualSwitchStageProfit?: number;
@@ -131,6 +134,8 @@ export interface PersistedMartingaleState {
   realConsecutiveLosses?: number;
   isInVirtualCount?: boolean;
   virtualCountLosses?: number;
+  isInModeShiftVirtual?: boolean;
+  modeShiftVirtualLosses?: number;
 }
 
 export interface PersistedSession {
@@ -214,9 +219,13 @@ export const autoRecoveryStorage = {
           inInterModeEnabled: parsed.inInterModeEnabled ?? false,
           consecutivesToSwitchMode: parsed.consecutivesToSwitchMode ?? 3,
           modesConfig: normalizeModesConfig(parsed.modesConfig),
+          inInterModeVirtualCountEnabled: parsed.inInterModeVirtualCountEnabled ?? false,
+          inInterModeVirtualCountThreshold: parsed.inInterModeVirtualCountThreshold ?? 2,
           virtualHookEnabled: parsed.virtualHookEnabled ?? false,
           virtualHookLossThreshold: parsed.virtualHookLossThreshold ?? 1,
           virtualHookVirtualStake: parsed.virtualHookVirtualStake ?? (parsed.stake ?? 0.35),
+          virtualShiftEnabled: parsed.virtualShiftEnabled ?? false,
+          virtualShiftThreshold: parsed.virtualShiftThreshold ?? 3,
           virtualSwitchEnabled: parsed.virtualSwitchEnabled ?? false,
           virtualSwitchBoxes: Array.isArray(parsed.virtualSwitchBoxes) && parsed.virtualSwitchBoxes.length > 0
             ? parsed.virtualSwitchBoxes
@@ -680,6 +689,11 @@ export const autoRecoveryStorage = {
     currentPhase?: number;
     isInVirtualCount?: boolean;
     virtualCountLosses?: number;
+    isInModeShiftVirtual?: boolean;
+    modeShiftVirtualLosses?: number;
+    isInVirtualShift?: boolean;
+    virtualShiftRealLosses?: number;
+    virtualShiftLossCount?: number;
     trades: TradeRecord[];
     activeTrade?: TradeRecord | null;
     activeTrades?: TradeRecord[];
@@ -703,6 +717,11 @@ export const autoRecoveryStorage = {
       currentPhase: snapshot.currentPhase,
       ...(typeof snapshot.isInVirtualCount === 'boolean' ? { isInVirtualCount: snapshot.isInVirtualCount } : {}),
       ...(typeof snapshot.virtualCountLosses === 'number' ? { virtualCountLosses: snapshot.virtualCountLosses } : {}),
+      ...(typeof snapshot.isInModeShiftVirtual === 'boolean' ? { isInModeShiftVirtual: snapshot.isInModeShiftVirtual } : {}),
+      ...(typeof snapshot.modeShiftVirtualLosses === 'number' ? { modeShiftVirtualLosses: snapshot.modeShiftVirtualLosses } : {}),
+      ...(typeof snapshot.isInVirtualShift === 'boolean' ? { isInVirtualShift: snapshot.isInVirtualShift } : {}),
+      ...(typeof snapshot.virtualShiftRealLosses === 'number' ? { virtualShiftRealLosses: snapshot.virtualShiftRealLosses } : {}),
+      ...(typeof snapshot.virtualShiftLossCount === 'number' ? { virtualShiftLossCount: snapshot.virtualShiftLossCount } : {}),
     });
     this.saveTradeRecords(snapshot.trades);
     this.saveActiveTrade(snapshot.activeTrade ?? null);

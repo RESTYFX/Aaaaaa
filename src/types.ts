@@ -132,12 +132,16 @@ export interface TradeParameters {
   pauseLossThreshold?: number; // Number of consecutive losses before pausing to await new signal (e.g. 3)
   autoMartingaleEnabled?: boolean; // Enable/disable Auto Martingale (exact 83% loss recovery)
   autoMartingalePayoutPercent?: number; // Deriv payout percentage for Auto Martingale (default 83%)
-  inInterModeEnabled?: boolean; // Enable/disable In-Mode and Inter-Mode Martingale
+  inInterModeEnabled?: boolean; // Enable/disable In-Mode and Steps Martingale
   consecutivesToSwitchMode?: number; // Number of consecutive losses to switch to mode from default (e.g. 3)
   modesConfig?: InInterModeConfig[]; // 10 modes configuration (Mode 1 to Mode 10)
+  inInterModeVirtualCountEnabled?: boolean; // Enable/disable Virtual Count on mode shifts
+  inInterModeVirtualCountThreshold?: number; // Consecutive virtual losses required upon mode shift before switching back to real account (default: 2)
   virtualHookEnabled?: boolean; // Enable/disable Virtual Hook protection
   virtualHookLossThreshold?: number; // Number of consecutive real losses before switching to virtual hook (default: 1)
   virtualHookVirtualStake?: number; // Simulated stake for virtual hook trades (default: 0.35)
+  virtualShiftEnabled?: boolean; // Enable/disable Virtual Shift (N consecutive real losses -> virtual until 1 virtual win)
+  virtualShiftThreshold?: number; // Number of consecutive real losses before shifting to virtual trades (default: 3)
   virtualSwitchEnabled?: boolean; // Enable/disable Virtual Switch feature
   virtualSwitchBoxes?: number[]; // Boxes active for Virtual Switch (e.g. [1, 2, 3], up to 5)
   virtualSwitchTakeProfit?: number; // Defined take profit per stage before escalating to next box (default: 1.0)
