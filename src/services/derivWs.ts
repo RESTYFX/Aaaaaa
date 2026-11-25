@@ -34,7 +34,7 @@ export class DerivWebSocketService {
   private watchdogIntervalId: any = null;
   private handlers: DerivWsEventHandler = {};
   private currentSymbol: string = 'R_100';
-  private isExplicitDisconnect: boolean = false;
+  private isExplicitDisconnect: boolean = true;
   private hasInitiatedConnection: boolean = false;
   private reconnectAttempts: number = 0;
   private currentEndpointIndex: number = 0;
@@ -81,6 +81,9 @@ export class DerivWebSocketService {
     });
 
     networkEngine.onDisconnect((reason) => {
+      if (this.isExplicitDisconnect || !this.hasInitiatedConnection || (!this.token && !this.isSimulated)) {
+        return;
+      }
       // Auto-refresh in the backend without browser reload or countdown session
       this.reconnectBackend(reason);
       inBuiltSearcher.startSearching(() => {
@@ -96,11 +99,11 @@ export class DerivWebSocketService {
   private isReconnectingBackend = false;
 
   public scheduleReconnect(delayMs: number = 1500, reason: string = 'Auto-reconnecting gateway in backend...'): void {
-    if (this.isExplicitDisconnect && !this.hasInitiatedConnection) return;
+    if (this.isExplicitDisconnect || !this.hasInitiatedConnection || (!this.token && !this.isSimulated)) return;
     if (this.reconnectTimeoutId) return;
     this.reconnectTimeoutId = setTimeout(() => {
       this.reconnectTimeoutId = null;
-      if (!this.isExplicitDisconnect) {
+      if (!this.isExplicitDisconnect && this.hasInitiatedConnection && (Boolean(this.token) || this.isSimulated)) {
         this.reconnectBackend(reason);
       }
     }, delayMs);
@@ -112,8 +115,7 @@ export class DerivWebSocketService {
    * re-subscribes to market data, and lets trading resume.
    */
   public async reconnectBackend(reason?: string): Promise<void> {
-    if (this.isExplicitDisconnect && !this.hasInitiatedConnection) return;
-    this.isExplicitDisconnect = false;
+    if (this.isExplicitDisconnect || !this.hasInitiatedConnection || (!this.token && !this.isSimulated)) return;
     if (this.isReconnectingBackend) return;
     this.isReconnectingBackend = true;
 
@@ -156,7 +158,7 @@ export class DerivWebSocketService {
       if (this.isPatToken && this.token) {
         if (!this.userAccountId) {
           try {
-            const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('deriv_alchemist_active_session') : null;
+            const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('deriv_active_session') : null;
             if (raw) {
               const parsed = JSON.parse(raw);
               if (parsed?.accountId) this.userAccountId = parsed.accountId;
@@ -247,7 +249,7 @@ export class DerivWebSocketService {
 
     window.addEventListener('online', () => {
       this.reconnectAttempts = 0;
-      if (!this.isExplicitDisconnect && this.isSocketClosed()) {
+      if (!this.isExplicitDisconnect && this.hasInitiatedConnection && (Boolean(this.token) || this.isSimulated) && this.isSocketClosed()) {
         this.reconnectBackend('Internet restored: auto-reconnecting gateway in backend...');
       }
     });
@@ -280,7 +282,7 @@ export class DerivWebSocketService {
   private startWatchdog(): void {
     if (this.watchdogIntervalId) clearInterval(this.watchdogIntervalId);
     this.watchdogIntervalId = setInterval(() => {
-      if (this.isExplicitDisconnect || !this.hasInitiatedConnection) return;
+      if (this.isExplicitDisconnect || !this.hasInitiatedConnection || (!this.token && !this.isSimulated)) return;
 
       const now = Date.now();
       const silentSec = (now - this.lastTickReceivedTime) / 1000;
@@ -388,7 +390,7 @@ export class DerivWebSocketService {
   }
 
   public async handleNetworkRestored(sourceMsg?: string): Promise<void> {
-    if (this.isExplicitDisconnect && !this.hasInitiatedConnection) return;
+    if (this.isExplicitDisconnect || !this.hasInitiatedConnection || (!this.token && !this.isSimulated)) return;
     this.reconnectAttempts = 0;
     networkEngine.reportWsConnected();
     inBuiltSearcher.stopSearching();
@@ -506,9 +508,9 @@ export class DerivWebSocketService {
 
       this.ws.onerror = () => {
         this.isAuthorizedWs = false;
-        networkEngine.reportWsDisconnected('WebSocket encounter: retrying...');
-        this.handlers.onConnectionChange?.('error', 'WebSocket connection error');
-        if (!this.isExplicitDisconnect || this.hasInitiatedConnection) {
+        if (!this.isExplicitDisconnect && this.hasInitiatedConnection && (Boolean(this.token) || this.isSimulated)) {
+          networkEngine.reportWsDisconnected('WebSocket encounter: retrying...');
+          this.handlers.onConnectionChange?.('error', 'WebSocket connection error');
           this.scheduleReconnect(1500, 'WebSocket error: applying backend refresh immediately');
           inBuiltSearcher.startSearching(() => {
             this.handleNetworkRestored('Network restored via in-built background probe');
@@ -519,8 +521,8 @@ export class DerivWebSocketService {
       this.ws.onclose = () => {
         this.isAuthorizedWs = false;
         this.stopPing();
-        networkEngine.reportWsDisconnected('Connection closed: reconnecting...');
-        if (!this.isExplicitDisconnect || this.hasInitiatedConnection) {
+        if (!this.isExplicitDisconnect && this.hasInitiatedConnection && (Boolean(this.token) || this.isSimulated)) {
+          networkEngine.reportWsDisconnected('Connection closed: reconnecting...');
           this.reconnectAttempts++;
           this.currentEndpointIndex = (this.currentEndpointIndex + 1) % DERIV_WS_ENDPOINTS.length;
           this.handlers.onConnectionChange?.('disconnected', 'Connection closed');
@@ -529,14 +531,12 @@ export class DerivWebSocketService {
           inBuiltSearcher.startSearching(() => {
             this.handleNetworkRestored('Network restored via in-built background probe');
           });
-        } else {
-          this.handlers.onConnectionChange?.('disconnected');
         }
       };
     } catch {
-      networkEngine.reportWsDisconnected('Socket error: retrying...');
-      this.handlers.onConnectionChange?.('error', 'Socket connection error');
-      if (!this.isExplicitDisconnect || this.hasInitiatedConnection) {
+      if (!this.isExplicitDisconnect && this.hasInitiatedConnection && (Boolean(this.token) || this.isSimulated)) {
+        networkEngine.reportWsDisconnected('Socket error: retrying...');
+        this.handlers.onConnectionChange?.('error', 'Socket connection error');
         this.scheduleReconnect(1500, 'Socket creation failed: applying backend refresh immediately');
         inBuiltSearcher.startSearching(() => {
           this.handleNetworkRestored('Network restored via in-built background probe');
@@ -689,6 +689,7 @@ export class DerivWebSocketService {
   }
 
   private sendMarket(data: object): void {
+    if (this.isExplicitDisconnect) return;
     if (this.marketWs && this.marketWs.readyState === WebSocket.OPEN) {
       try {
         this.marketWs.send(JSON.stringify(data));
@@ -825,7 +826,7 @@ export class DerivWebSocketService {
   private isFetchingOtp: boolean = false;
 
   private async fetchPatOtpAndSwitch(): Promise<void> {
-    if (this.isFetchingOtp || !this.token || !this.isPatToken) return;
+    if (this.isExplicitDisconnect || this.isFetchingOtp || !this.token || !this.isPatToken) return;
     this.isFetchingOtp = true;
     try {
       if (!this.userAccountId) {
@@ -950,10 +951,18 @@ export class DerivWebSocketService {
   public disconnect(notifyState = true): void {
     this.isExplicitDisconnect = true;
     this.hasInitiatedConnection = false;
+    this.isReconnectingBackend = false;
+    this.isFetchingOtp = false;
+    this.token = '';
+    this.userAccountId = '';
     this.isPatToken = false;
     this.isPatSession = false;
     this.isAuthorizedWs = false;
+    this.isSimulated = false;
     this.customWsUrl = undefined;
+    this.messageQueue = [];
+    this.marketMessageQueue = [];
+    this.simQuotes.clear();
     if (this.reconnectTimeoutId) {
       clearTimeout(this.reconnectTimeoutId);
       this.reconnectTimeoutId = null;
@@ -1009,9 +1018,8 @@ export class DerivWebSocketService {
     if (this.isSimulated) {
       return;
     }
-    if (!this.hasInitiatedConnection && (!this.ws || this.ws.readyState !== WebSocket.OPEN)) {
-      this.hasInitiatedConnection = true;
-      this.isExplicitDisconnect = false;
+    if (this.isExplicitDisconnect || !this.hasInitiatedConnection) {
+      return;
     }
     // Keep multi-market tick streams intact; only clear old single-symbol tick if single market
     if (symbolChanged && (!this.activeMarkets || this.activeMarkets.length <= 1)) {
@@ -1035,9 +1043,8 @@ export class DerivWebSocketService {
       this.generateSimulatedCandles(symbol, count);
       return;
     }
-    if (!this.hasInitiatedConnection && (!this.ws || this.ws.readyState !== WebSocket.OPEN)) {
-      this.hasInitiatedConnection = true;
-      this.isExplicitDisconnect = false;
+    if (this.isExplicitDisconnect || !this.hasInitiatedConnection) {
+      return;
     }
     const now = Date.now();
     const lastSentAt = this.lastCandleSubscribeSent.get(symbol) || 0;
@@ -1511,8 +1518,9 @@ export class DerivWebSocketService {
         if (msgType === 'authorize') {
           const rawMsg = data.error.message || 'Authorization failed with provided token.';
           this.handlers.onConnectionChange?.('error', rawMsg);
-          // Keep live tick streaming active for public charts
-          this.subscribeTicks(this.currentSymbol);
+          if (!this.isExplicitDisconnect && this.hasInitiatedConnection) {
+            this.subscribeTicks(this.currentSymbol);
+          }
         } else if (msgType === 'buy') {
           this.handlers.onBuyResult?.({
             success: false,

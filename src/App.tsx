@@ -185,6 +185,8 @@ export default function App() {
   });
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [appId, setAppId] = useState('33IM5dIMuFaBupAhk042L');
+  const appIdRef = useRef<string>('33IM5dIMuFaBupAhk042L');
+  appIdRef.current = appId;
 
   // Network Signal Strength & Glitch Auto-Recovery states
   const [networkSignal, setNetworkSignal] = useState<NetworkSignalState>(() => networkEngine.getState());
@@ -1105,8 +1107,9 @@ export default function App() {
     (tokenToUse: string, requestedAppId: string, preferredAccountId?: string, preferVirtual?: boolean) => Promise<void>
   >(async () => {});
 
-  // Active session authentication in memory
+  // Active session authentication & explicit logout flag in memory
   const sessionAuthRef = useRef<{ token: string } | null>(null);
+  const isLoggedOutRef = useRef<boolean>(!autoRecoveryStorage.loadActiveSession());
 
   // Auto-sync trading parameters, strategy, trade history & Martingale state
   useEffect(() => {
@@ -1127,7 +1130,7 @@ export default function App() {
 
   // Keep active session (selected Real/Demo accountId, isVirtual, balance, currency) synchronized across reloads
   useEffect(() => {
-    if (connectionState === 'authorized' && account?.loginid && sessionAuthRef.current?.token) {
+    if (connectionState === 'authorized' && account?.loginid && sessionAuthRef.current?.token && !isLoggedOutRef.current) {
       autoRecoveryStorage.saveActiveSession({
         token: sessionAuthRef.current.token,
         appId: account.appId || appId,
@@ -7944,6 +7947,7 @@ export default function App() {
   // Connect to Deriv WebSocket and fetch user status
   const handleConnect = useCallback(
     async (rawToken: string, newAppId: string, preferredAccountId?: string, preferVirtual?: boolean) => {
+      isLoggedOutRef.current = false;
       setConnectionError(undefined);
       const cleanToken = (rawToken || '').trim().replace(/^["']|["']$/g, '').trim();
       const existingSession = autoRecoveryStorage.loadActiveSession();
@@ -8219,8 +8223,6 @@ export default function App() {
         setIsRestoringSession(false);
         sessionAuthRef.current = null;
         derivWs.disconnect(false);
-        derivWs.subscribeTicks(params.symbol);
-        derivWs.subscribeCandles(params.symbol, 60, 120);
         setConnectionState('error');
         const rawMsg = err.message || 'Unable to authenticate with Deriv WebSocket.';
         const cleanMsg = rawMsg
@@ -8247,6 +8249,11 @@ export default function App() {
         );
         if (isRejectedToken) {
           autoRecoveryStorage.clearActiveSession();
+          setAccount(null);
+          accountRef.current = null;
+          isLoggedOutRef.current = true;
+        } else if (!accountRef.current) {
+          isLoggedOutRef.current = true;
         }
 
         // Open LoginModal so user can easily enter a valid token or switch to Demo mode
@@ -8480,6 +8487,11 @@ export default function App() {
 
   // Handle Disconnect / Logout
   const handleDisconnect = useCallback(() => {
+    isLoggedOutRef.current = true;
+    if (reconnectSessionTimerRef.current) {
+      clearTimeout(reconnectSessionTimerRef.current);
+      reconnectSessionTimerRef.current = null;
+    }
     const activeAccId = accountRef.current?.loginid;
     setIsAutoTrading(false);
     isAutoTradingRef.current = false;
@@ -8487,12 +8499,22 @@ export default function App() {
     autoTraderStartedAtRef.current = null;
     setAutoTraderStoppedElapsedMs(null);
     autoRecoveryStorage.saveAutoTraderTimer(null, null);
+    activeTradesRef.current.clear();
+    activeTradeRef.current = null;
+    setActiveTrades([]);
+    setActiveTradeCountdown(0);
+    autoRecoveryStorage.clearActiveTrade();
+    autoRecoveryStorage.clearActiveTrades();
     sessionAuthRef.current = null;
-    derivWs.disconnect();
+    derivWs.disconnect(false);
     setAccount(null);
     accountRef.current = null;
     setConnectionState('disconnected');
+    setConnectionError(undefined);
     setIsRestoringSession(false);
+    setIsNetworkGlitch(false);
+    isNetworkGlitchRef.current = false;
+    setNetworkRestoredNotification(null);
     setStartingBalance(0);
     setCurrentBalance(0);
     setTradeRecords([]);
@@ -8508,7 +8530,8 @@ export default function App() {
       autoRecoveryStorage.clearAccountStartingBalance(activeAccId);
     }
     autoRecoveryStorage.clearCorrectedLossItems();
-    setBotStatusMessage('Disconnected from Deriv. Session cleared.');
+    setIsLoginModalOpen(true);
+    setBotStatusMessage('Logged out of Deriv. Enter another API token or manage saved keys.');
   }, []);
 
   // Synchronize balance
@@ -8857,6 +8880,10 @@ export default function App() {
   const lastBackendRefreshTimeRef = useRef<number>(0);
 
   const handleBackendAutoRefresh = useCallback((reason?: string) => {
+    if (isLoggedOutRef.current || (!accountRef.current && !sessionAuthRef.current)) {
+      return;
+    }
+
     const now = Date.now();
     if (now - lastBackendRefreshTimeRef.current < 500) {
       return;
@@ -8871,6 +8898,10 @@ export default function App() {
       balance: currentBalanceRef.current,
       currency: currency,
     } : null);
+
+    if (!activeSession || !activeSession.token) {
+      return;
+    }
 
     // 1. Silently save recovery snapshot to autoRecoveryStorage in case of offline session
     autoRecoveryStorage.saveFullSnapshot({
@@ -8907,7 +8938,7 @@ export default function App() {
     if (activeSession && activeSession.token) {
       if (reconnectSessionTimerRef.current) clearTimeout(reconnectSessionTimerRef.current);
       reconnectSessionTimerRef.current = setTimeout(() => {
-        if (connectionStateRef.current !== 'authorized') {
+        if (!isLoggedOutRef.current && (accountRef.current || sessionAuthRef.current) && connectionStateRef.current !== 'authorized') {
           console.log('[Auto-Recovery]: Auto-reconnecting active session in backend...');
           handleConnectRef.current(
             activeSession.token,
@@ -8963,12 +8994,14 @@ export default function App() {
   handleBackendAutoRefreshRef.current = handleBackendAutoRefresh;
 
   const handleManualRefreshBrowser = useCallback(() => {
+    if (isLoggedOutRef.current || (!accountRef.current && !sessionAuthRef.current)) return;
     // Reconnect connection in the backend without reloading the browser page
     handleBackendAutoRefresh('Manual connection reconnect requested.');
     fetchCandlesForMarket(paramsRef.current.symbol);
   }, [handleBackendAutoRefresh]);
 
   const handleManualRetryNetwork = useCallback(() => {
+    if (isLoggedOutRef.current || (!accountRef.current && !sessionAuthRef.current)) return;
     setBotStatusMessage('Searching for network connection and reconnecting gateway in background...');
     derivWs.reconnectBackend('Manual connection reconnect triggered.');
     fetchCandlesForMarket(paramsRef.current.symbol);
@@ -9058,6 +9091,7 @@ export default function App() {
     });
 
     const unsubDisconnect = networkEngine.onDisconnect((reason) => {
+      if (isLoggedOutRef.current || (!accountRef.current && !sessionAuthRef.current)) return;
       // User requested: "If the system is disconnected, it should apply a back-end refresh immediately."
       handleBackendAutoRefreshRef.current(reason || 'NetworkEngine disconnected: applying backend refresh immediately');
     });
@@ -9072,6 +9106,7 @@ export default function App() {
   // User requested: "If the system is disconnected, it should apply a back-end refresh immediately."
   useEffect(() => {
     const watchdogInterval = setInterval(() => {
+      if (isLoggedOutRef.current || (!accountRef.current && !sessionAuthRef.current)) return;
       const timeSinceMount = (Date.now() - mountTimeRef.current) / 1000;
       if (timeSinceMount < 4.0) return; // Allow initial mount and socket handshake to complete
 
@@ -9102,6 +9137,7 @@ export default function App() {
     }, 1500);
 
     const handleOffline = () => {
+      if (isLoggedOutRef.current || (!accountRef.current && !sessionAuthRef.current)) return;
       handleBackendAutoRefreshRef.current('Internet offline: applying backend refresh immediately');
     };
     window.addEventListener('offline', handleOffline);
@@ -9156,10 +9192,17 @@ export default function App() {
         } else if (state === 'connecting') {
           setBotStatusMessage('Connecting to Deriv WebSocket gateway in background...');
         } else if (state === 'disconnected') {
+          if (isLoggedOutRef.current || (!accountRef.current && !sessionAuthRef.current)) {
+            setBotStatusMessage('Logged out of Deriv. Enter an API token to connect.');
+            return;
+          }
           setBotStatusMessage('[Disconnected]: Applying back-end refresh immediately...');
           // User request: "If the system is disconnected, it should apply a back-end refresh immediately."
           handleBackendAutoRefreshRef.current('WebSocket disconnected: applying back-end refresh immediately');
         } else if (state === 'error') {
+          if (isLoggedOutRef.current || (!accountRef.current && !sessionAuthRef.current)) {
+            return;
+          }
           // Do not leak background market feed or tick socket reconnections into LoginModal connectionError
           setBotStatusMessage(`[Connection error: ${error || 'Unknown'}]: Applying back-end refresh immediately...`);
           // User request: "If the system is disconnected, it should apply a back-end refresh immediately."
@@ -9167,6 +9210,7 @@ export default function App() {
         }
       },
       onNetworkGlitch: (isGlitch, message) => {
+        if (isLoggedOutRef.current || (!accountRef.current && !sessionAuthRef.current)) return;
         if (isGlitch) {
           setIsNetworkGlitch(true);
           isNetworkGlitchRef.current = true;
@@ -9622,12 +9666,13 @@ export default function App() {
         autoRecoveryStorage.clearActiveSession();
       } else {
         hasSavedSession = true;
+        isLoggedOutRef.current = false;
         setConnectionState('connecting');
         setIsRestoringSession(true);
         setBotStatusMessage(`Restoring session for ${savedSession.accountId || 'Deriv account'}...`);
         handleConnectRef.current(
           savedSession.token,
-          savedSession.appId || appId,
+          savedSession.appId || appIdRef.current,
           savedSession.accountId,
           savedSession.isVirtual
         ).catch((err) => {
@@ -9658,40 +9703,21 @@ export default function App() {
     }
 
     if (!hasSavedSession) {
+      isLoggedOutRef.current = true;
       setIsRestoringSession(false);
-      // Start public market data stream immediately on mount
-      derivWs.connect('', appId);
-      derivWs.subscribeTicks(paramsRef.current.symbol);
-      derivWs.subscribeCandles(paramsRef.current.symbol, 60, 120);
-      fetchCandlesForMarket(paramsRef.current.symbol);
-
-      // Check if resuming or auto-restarting trading from network glitch reload
-      const glitchState = autoRecoveryStorage.getGlitchReloadState();
-      const shouldAutoRestart =
-        (glitchState && glitchState.isPending && glitchState.shouldResumeAutoTrading) ||
-        autoRecoveryStorage.loadAutoTradingState() ||
-        isAutoTradingRef.current;
-
-      if (glitchState && glitchState.isPending) {
-        autoRecoveryStorage.clearGlitchReloadState();
-      }
-
-      if (shouldAutoRestart) {
-        setIsAutoTrading(true);
-        isAutoTradingRef.current = true;
-        autoRecoveryStorage.saveAutoTradingState(true);
-        setBotStatusMessage('[Auto-Restarted]: Trading active and candlestick charts updating.');
-      }
-
-      // Reconcile and settle any in-flight running trade if starting in public demo mode
-      reconcileRunningTradeAfterReloadRef.current();
+      setConnectionState('disconnected');
+      setAccount(null);
+      accountRef.current = null;
+      setIsLoginModalOpen(true);
+      derivWs.disconnect(false);
+      setBotStatusMessage('Please log in with your Deriv API token or select Demo mode.');
     }
 
     return () => {
       if (restoreWatchdogTimer) clearTimeout(restoreWatchdogTimer);
       derivWs.disconnect(false);
     };
-  }, [appId]);
+  }, []);
 
   // Ensure market candles are loaded directly from Deriv for background scanned markets
   const initializeMarketCandlesIfEmpty = useCallback((symbol: string) => {
@@ -9731,15 +9757,17 @@ export default function App() {
       });
   }, []);
 
-  // When symbol changes, re-subscribe to ticks and 1m candles
+  // When symbol changes, re-subscribe to ticks and 1m candles (only when authenticated)
   useEffect(() => {
+    if (isLoggedOutRef.current || (!accountRef.current && !sessionAuthRef.current)) return;
     setTicks([]);
     derivWs.subscribeTicks(params.symbol);
     fetchCandlesForMarket(params.symbol);
   }, [params.symbol, fetchCandlesForMarket]);
 
-  // Maintain multi-market subscriptions if multi-market mode is enabled
+  // Maintain multi-market subscriptions if multi-market mode is enabled (only when authenticated)
   useEffect(() => {
+    if (isLoggedOutRef.current || (!accountRef.current && !sessionAuthRef.current)) return;
     if (multiMarketEnabled) {
       derivWs.subscribeMultiMarkets(selectedMarkets);
       selectedMarkets.forEach((sym) => {
@@ -10164,7 +10192,29 @@ export default function App() {
 
   const calculatedStake = calculateCurrentStake();
 
-
+  if (!account) {
+    return (
+      <LoginModal
+        isFullScreen={true}
+        isOpen={true}
+        onConnect={handleConnect}
+        connectionState={connectionState}
+        connectionError={connectionError}
+        defaultAppId={appId}
+        isRestoringSession={isRestoringSession}
+        onCancelRestore={() => {
+          isLoggedOutRef.current = true;
+          setIsRestoringSession(false);
+          sessionAuthRef.current = null;
+          accountRef.current = null;
+          setAccount(null);
+          setConnectionState('disconnected');
+          autoRecoveryStorage.clearActiveSession();
+          derivWs.disconnect(false);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans overflow-x-hidden selection:bg-[#ff444f]/30 selection:text-white">

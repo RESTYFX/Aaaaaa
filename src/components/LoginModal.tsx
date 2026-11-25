@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { RefreshCw, Eye, EyeOff, Trash2, KeyRound, Check, AlertCircle } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { RefreshCw, Eye, EyeOff, Trash2, KeyRound, Check, AlertCircle, X, Plus } from 'lucide-react';
 import { ConnectionState } from '../types';
 
 interface SavedTokenItem {
@@ -50,8 +50,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [formatError, setFormatError] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
 
-  // Load saved tokens on mount and clean out any invalid text (such as accidental pasted sentences)
-  useEffect(() => {
+  const tokenInputRef = useRef<HTMLInputElement | null>(null);
+
+  const loadSavedTokens = useCallback(() => {
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
       if (stored) {
@@ -72,12 +73,22 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           } else {
             setToken('');
           }
+          return;
         }
       }
+      setSavedTokens([]);
+      setToken('');
     } catch (e) {
       console.warn('Failed to load saved tokens:', e);
     }
   }, []);
+
+  // Load saved tokens whenever modal/login page opens and clean out any invalid entries
+  useEffect(() => {
+    if (isOpen || isFullScreen) {
+      loadSavedTokens();
+    }
+  }, [isOpen, isFullScreen, loadSavedTokens]);
 
   if (!isOpen && !isFullScreen) return null;
 
@@ -227,7 +238,27 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             <span className="text-xs font-semibold text-zinc-300">
               Saved API Keys ({savedTokens.length})
             </span>
-            <span className="text-[11px] text-zinc-500">Click to select</span>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setToken('');
+                  setFormatError(null);
+                  setTimeout(() => tokenInputRef.current?.focus(), 0);
+                }}
+                className="text-[11px] text-purple-400 hover:text-purple-300 font-medium flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Add New</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleClearAllSaved}
+                className="text-[11px] text-zinc-500 hover:text-rose-400 font-medium cursor-pointer transition-colors"
+              >
+                Delete All
+              </button>
+            </div>
           </div>
 
           <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
@@ -280,6 +311,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           </label>
           <div className="relative">
             <input
+              ref={tokenInputRef}
               id="api-login-token-input"
               type={showToken ? 'text' : 'password'}
               required
@@ -294,17 +326,35 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               }}
               placeholder="Enter your API login token"
               disabled={isConnecting}
-              className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-3.5 py-2.5 pr-10 text-sm font-mono text-white placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#ff444f]/60"
+              className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-3.5 py-2.5 pr-16 text-sm font-mono text-white placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#ff444f]/60"
             />
-            <button
-              id="toggle-show-token-btn"
-              type="button"
-              onClick={() => setShowToken(!showToken)}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200 cursor-pointer"
-              aria-label={showToken ? 'Hide token' : 'Show token'}
-            >
-              {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-            </button>
+            <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-2">
+              {token && !isConnecting && (
+                <button
+                  id="clear-token-input-btn"
+                  type="button"
+                  onClick={() => {
+                    setToken('');
+                    setFormatError(null);
+                    setTimeout(() => tokenInputRef.current?.focus(), 0);
+                  }}
+                  title="Clear token input"
+                  className="text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                  aria-label="Clear token input"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+              <button
+                id="toggle-show-token-btn"
+                type="button"
+                onClick={() => setShowToken(!showToken)}
+                className="text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                aria-label={showToken ? 'Hide token' : 'Show token'}
+              >
+                {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
 
           {/* Validation Notice for token format */}
