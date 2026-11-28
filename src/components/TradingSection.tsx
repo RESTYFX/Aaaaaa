@@ -431,7 +431,7 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
               <div className="flex items-center gap-1.5 text-[10px] text-zinc-400">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                 <span>
-                  Manual Stake, Martingale, Stop Loss, In-Mode & Virtual modules are locked while Autopilot controls all lot sizing.
+                  Manual Stake, Martingale, Stop Loss, In-Mode & Virtual modules are locked while Autopilot controls all lot sizing. Post-Martingale remains active.
                 </span>
               </div>
             </div>
@@ -665,32 +665,25 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
             </div>
           </div>
 
-          {/* 7. Post Martingale (Pause) */}
-          <div className={`p-2 sm:p-2.5 rounded-xl bg-zinc-950/60 border border-zinc-800/80 flex flex-col justify-between transition-colors min-w-0 ${isAutopilot ? 'opacity-55' : ''}`}>
+          {/* 7. Post Martingale (Pause) — Remains Active Even When Autopilot Is ON */}
+          <div className="p-2 sm:p-2.5 rounded-xl bg-zinc-950/60 border border-zinc-800/80 flex flex-col justify-between transition-colors min-w-0">
             <div className="flex items-center justify-between gap-1 mb-1">
               <span className="text-[11px] sm:text-xs font-semibold text-zinc-300 truncate" title="Post-Martingale: Pause after chosen consecutive losses">
                 Post Martingale
               </span>
-              {isAutopilot ? (
-                <span className="text-[9px] font-mono font-bold px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                  AUTO
-                </span>
-              ) : (
-                <span className={`text-[10px] font-mono font-bold ${params.pauseTradeEnabled !== false ? 'text-purple-400' : 'text-zinc-500'}`}>
-                  {params.pauseTradeEnabled !== false ? 'ON' : 'OFF'}
-                </span>
-              )}
+              <span className={`text-[10px] font-mono font-bold ${params.pauseTradeEnabled !== false ? 'text-purple-400' : 'text-zinc-500'}`}>
+                {params.pauseTradeEnabled !== false ? 'ON' : 'OFF'}
+              </span>
             </div>
             <div className="flex items-center justify-between pt-0.5">
               <button
                 id="toggle-post-trade-btn"
                 type="button"
                 role="switch"
-                disabled={isAutopilot}
                 aria-checked={params.pauseTradeEnabled !== false}
                 onClick={() => onUpdateParams({ pauseTradeEnabled: params.pauseTradeEnabled === false ? true : false })}
-                className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:cursor-not-allowed ${
-                  isAutopilot ? 'bg-zinc-700' : params.pauseTradeEnabled !== false ? 'bg-purple-600 cursor-pointer' : 'bg-zinc-700 hover:bg-zinc-600 cursor-pointer'
+                className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none cursor-pointer ${
+                  params.pauseTradeEnabled !== false ? 'bg-purple-600' : 'bg-zinc-700 hover:bg-zinc-600'
                 }`}
               >
                 <span
@@ -709,10 +702,9 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
                 </label>
                 <select
                   id="post-martingale-dropdown"
-                  disabled={isAutopilot}
                   value={params.pauseLossThreshold ?? 2}
                   onChange={(e) => onUpdateParams({ pauseLossThreshold: parseInt(e.target.value, 10) || 2 })}
-                  className="bg-zinc-900 border border-zinc-700 rounded px-1.5 py-0.5 text-[10px] font-mono font-bold text-white focus:outline-none focus:ring-1 focus:ring-purple-500 cursor-pointer disabled:cursor-not-allowed disabled:text-zinc-500"
+                  className="bg-zinc-900 border border-zinc-700 rounded px-1.5 py-0.5 text-[10px] font-mono font-bold text-white focus:outline-none focus:ring-1 focus:ring-purple-500 cursor-pointer"
                 >
                   {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20].map((num) => (
                     <option key={num} value={num}>
@@ -978,6 +970,20 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
               ) : (
                 <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-300 border border-zinc-800">
                   Streak: {autopilotRealLossStreak}/{autopilotPlan?.streakBreakThreshold ?? 2}L
+                </span>
+              )}
+
+              {params.pauseTradeEnabled !== false && (isPausedAwaitingSignal || cycleLossCount > 0 || (currentPhase || 1) > 1 || autopilotRealLossStreak > 0 || autopilotAccumulatedLoss > 0 || autopilotIsVirtual) && (
+                <span
+                  className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border ${
+                    isPausedAwaitingSignal
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/40 animate-pulse'
+                      : 'bg-purple-500/10 text-purple-300 border-purple-500/30'
+                  }`}
+                >
+                  {isPausedAwaitingSignal
+                    ? `Phase ${Math.max(1, (currentPhase || 1) - 1)} Paused (${params.pauseLossThreshold ?? 2}/${params.pauseLossThreshold ?? 2}) — Awaiting Signal`
+                    : `Phase ${currentPhase || 1} (${cycleLossCount}/${params.pauseLossThreshold ?? 2})`}
                 </span>
               )}
 

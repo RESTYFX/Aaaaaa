@@ -1984,7 +1984,7 @@ export default function App() {
       // STRICT POST-MARTINGALE LOCK GUARD:
       // If the system is currently locked to a market during an active, incomplete Post-Martingale cycle,
       // all other markets are strictly blocked from executing any trade until the cycle completes or wins!
-      if (!paramsRef.current.autopilotEnabled && recoveryLockedMarketRef.current && !isPausedAwaitingSignalRef.current) {
+      if (recoveryLockedMarketRef.current && !isPausedAwaitingSignalRef.current) {
         const lockedSym = recoveryLockedMarketRef.current.symbol;
         if (targetSymbol !== lockedSym) {
           console.warn(
@@ -2816,6 +2816,21 @@ export default function App() {
             });
             const shouldEnterVirtual = planAfter.remainingBudget >= 0.35 && nextStreak >= planAfter.streakBreakThreshold;
 
+            const isPauseActiveCase1Auto = p.pauseTradeEnabled !== false;
+            const pauseLimitCase1Auto = Math.max(1, p.pauseLossThreshold ?? 2);
+            const shouldPauseCase1Auto = isPauseActiveCase1Auto && case1PhaseLossCount >= pauseLimitCase1Auto;
+            const basePhaseCase1Auto = savedPreWin ? savedPreWin.currentPhase : (currentPhaseRef.current || 1);
+
+            const nowSecC1 = Math.floor(Date.now() / 1000);
+            const secondInCandleC1 = nowSecC1 % 60;
+            const wallCandleEpochC1 = nowSecC1 - secondInCandleC1;
+            const lossSymCandlesC1 = autoTargetSym === p.symbol ? candlesRef.current : marketCandlesRef.current[autoTargetSym];
+            const latestCandleEpochC1 = lossSymCandlesC1 && lossSymCandlesC1.length > 0
+              ? lossSymCandlesC1[lossSymCandlesC1.length - 1].epoch
+              : wallCandleEpochC1;
+            const effectiveSettleEpochC1 = Math.max(latestCandleEpochC1, wallCandleEpochC1);
+            const nextFreshEpochC1 = secondInCandleC1 <= 5 ? effectiveSettleEpochC1 : effectiveSettleEpochC1 + 60;
+
             setAutopilotAccumulatedLoss(nextAccLoss);
             autopilotAccumulatedLossRef.current = nextAccLoss;
             setAutopilotRealLossStreak(nextStreak);
@@ -2833,27 +2848,79 @@ export default function App() {
             accumulatedLossRef.current = nextAccLoss;
             setCurrentMartingaleStep(nextStreak);
             currentMartingaleStepRef.current = nextStreak;
-            setRecoveryLockedMarket(null);
-            recoveryLockedMarketRef.current = null;
 
-            if (shouldEnterVirtual) {
+            if (shouldPauseCase1Auto) {
+              const nextPhaseC1 = basePhaseCase1Auto + 1;
+              setCurrentPhase(nextPhaseC1);
+              currentPhaseRef.current = nextPhaseC1;
+              setCycleLossCount(0);
+              cycleLossCountRef.current = 0;
+              setIsPausedAwaitingSignal(true);
+              isPausedAwaitingSignalRef.current = true;
+              setRecoveryLockedMarket(null);
+              recoveryLockedMarketRef.current = null;
+              pausedFromMarketRef.current = null;
+              minNextSignalCandleEpochRef.current = nextFreshEpochC1;
+              marketMinNextSignalCandleEpochRef.current[autoTargetSym] = nextFreshEpochC1;
               pendingStructureBreakRef.current = null;
               marketPendingBreaksRef.current = {};
-              const nowSecC1 = Math.floor(Date.now() / 1000);
-              const settleEpochC1 = nowSecC1 - (nowSecC1 % 60);
-              if (selectedStrategyRef.current.id !== 'continuous_trade') {
-                lastExecutedCandleEpochRef.current = settleEpochC1;
-                minNextSignalCandleEpochRef.current = settleEpochC1 + 60;
-              } else {
-                minNextSignalCandleEpochRef.current = 0;
+
+              if (latestSmcResultRef.current?.structures) {
+                latestSmcResultRef.current.structures.forEach((s) => {
+                  if (s.breakTime < nextFreshEpochC1) tradedStructureIdsRef.current.add(s.id);
+                });
+              }
+              Object.keys(marketSmcRef.current).forEach((sym) => {
+                const smc = marketSmcRef.current[sym];
+                if (smc?.structures) {
+                  smc.structures.forEach((s) => {
+                    if (s.breakTime < nextFreshEpochC1) tradedStructureIdsRef.current.add(s.id);
+                  });
+                }
+                const q = sym === p.symbol && ticksRef.current.length > 0
+                  ? ticksRef.current[ticksRef.current.length - 1].quote
+                  : marketTicksRef.current[sym]?.quote;
+                if (smc && q !== undefined && q !== null) {
+                  if (smc.activeSwingHigh && q >= smc.activeSwingHigh.price) {
+                    tradedStructureIdsRef.current.add(`${sym}-swing-high-${smc.activeSwingHigh.time}-${smc.activeSwingHigh.price.toFixed(4)}`);
+                    tradedStructureIdsRef.current.add(`live-break-high-${sym}-${smc.activeSwingHigh.time}-${smc.activeSwingHigh.price.toFixed(4)}`);
+                  }
+                  if (smc.activeSwingLow && q <= smc.activeSwingLow.price) {
+                    tradedStructureIdsRef.current.add(`${sym}-swing-low-${smc.activeSwingLow.time}-${smc.activeSwingLow.price.toFixed(4)}`);
+                    tradedStructureIdsRef.current.add(`live-break-low-${sym}-${smc.activeSwingLow.time}-${smc.activeSwingLow.price.toFixed(4)}`);
+                  }
+                }
+              });
+            } else {
+              const storedCycleC1 = isPauseActiveCase1Auto ? case1PhaseLossCount : 0;
+              const lockedInfoC1 = isPauseActiveCase1Auto ? { symbol: autoTargetSym, symbolName: autoSymName } : null;
+              setCurrentPhase(basePhaseCase1Auto);
+              currentPhaseRef.current = basePhaseCase1Auto;
+              setCycleLossCount(storedCycleC1);
+              cycleLossCountRef.current = storedCycleC1;
+              setIsPausedAwaitingSignal(false);
+              isPausedAwaitingSignalRef.current = false;
+              setRecoveryLockedMarket(lockedInfoC1);
+              recoveryLockedMarketRef.current = lockedInfoC1;
+              pausedFromMarketRef.current = null;
+
+              if (shouldEnterVirtual) {
+                pendingStructureBreakRef.current = null;
+                marketPendingBreaksRef.current = {};
+                if (selectedStrategyRef.current.id !== 'continuous_trade') {
+                  lastExecutedCandleEpochRef.current = wallCandleEpochC1;
+                  minNextSignalCandleEpochRef.current = wallCandleEpochC1 + 60;
+                } else {
+                  minNextSignalCandleEpochRef.current = 0;
+                }
               }
             }
 
             autoRecoveryStorage.saveMartingaleState({
               currentMartingaleStep: nextStreak,
-              cycleLossCount: case1PhaseLossCount,
-              isPausedAwaitingSignal: false,
-              recoveryLockedMarket: null,
+              cycleLossCount: shouldPauseCase1Auto ? 0 : (isPauseActiveCase1Auto ? case1PhaseLossCount : 0),
+              isPausedAwaitingSignal: shouldPauseCase1Auto,
+              recoveryLockedMarket: shouldPauseCase1Auto || !isPauseActiveCase1Auto ? null : { symbol: autoTargetSym, symbolName: autoSymName },
               startingBalance: startingBalanceRef.current,
               accumulatedLoss: nextAccLoss,
               currentPhase: currentPhaseRef.current,
@@ -2866,13 +2933,15 @@ export default function App() {
             });
 
             setBotStatusMessage(
-              shouldEnterVirtual
+              shouldPauseCase1Auto
+                ? `[Autopilot Official Correction | Post-Martingale Limit (${pauseLimitCase1Auto}/${pauseLimitCase1Auto})]: Contract #${contractId} confirmed LOSS by Deriv (-$${lossStake.toFixed(2)}). ${shouldEnterVirtual ? `Streak Breaker -> Virtual Probe` : `Smart Lot $${planAfter.nextStake.toFixed(2)}`} armed & paused — awaiting NEW signal...`
+                : shouldEnterVirtual
                 ? `[Autopilot Official Correction]: Contract #${contractId} confirmed LOSS by Deriv (-$${lossStake.toFixed(2)}). Streak Breaker engaged (${nextStreak} real losses) -> Switching to Virtual Probe until ${planAfter.requiredVirtualWins} Virtual Win! Remaining Budget: $${planAfter.remainingBudget.toFixed(2)}.`
                 : `[Autopilot Official Correction]: Contract #${contractId} confirmed LOSS by Deriv (-$${lossStake.toFixed(2)}). Smart Lot $${planAfter.nextStake.toFixed(2)} (${planAfter.phaseLabel}) armed | Recovery Loss: $${nextAccLoss.toFixed(2)} | Remaining Budget: $${planAfter.remainingBudget.toFixed(2)}.`
             );
 
             const stoppedCase1Auto = checkTakeProfitAndStopLoss(case1Snapshot);
-            if (!stoppedCase1Auto && !isPausedAwaitingSignalRef.current && selectedStrategyRef.current.id === 'smc_structure_confluence') {
+            if (!stoppedCase1Auto && !shouldPauseCase1Auto && !isPausedAwaitingSignalRef.current && selectedStrategyRef.current.id === 'smc_structure_confluence') {
               deferredSmcReentryRef.current[autoTargetSym] = {
                 direction: (finishedTrade.contractType === 'PUT' ? 'PUT' : 'CALL') as 'CALL' | 'PUT',
                 symbolName: autoSymName,
@@ -4163,7 +4232,7 @@ export default function App() {
         const wallEpochAuto = nowSecAuto - secondInCandleAuto;
 
         if (isVirtual) {
-          // Virtual Probe execution inside Autopilot Streak Breaker
+          // Virtual Probe execution inside Autopilot Streak Breaker (respects Post-Martingale)
           if (isWon) {
             const nextVWins = autopilotVirtualWinCountRef.current + 1;
             const probePlan = calculateAutopilotPlan({
@@ -4187,6 +4256,13 @@ export default function App() {
               autopilotVirtualLossCountRef.current = 0;
               setAutopilotRealLossStreak(0);
               autopilotRealLossStreakRef.current = 0;
+              setRecoveryLockedMarket(null);
+              recoveryLockedMarketRef.current = null;
+              setCycleLossCount(0);
+              cycleLossCountRef.current = 0;
+              setIsPausedAwaitingSignal(false);
+              isPausedAwaitingSignalRef.current = false;
+              pausedFromMarketRef.current = null;
 
               const resumedPlan = calculateAutopilotPlan({
                 riskAmount: Number(p.autopilotRiskAmount ?? 0),
@@ -4204,7 +4280,10 @@ export default function App() {
                 currentMartingaleStep: autopilotAccumulatedLossRef.current > 0.01 ? 1 : 0,
                 accumulatedLoss: autopilotAccumulatedLossRef.current,
                 startingBalance: startingBalanceRef.current,
-                currentPhase: 1,
+                currentPhase: currentPhaseRef.current || 1,
+                cycleLossCount: 0,
+                isPausedAwaitingSignal: false,
+                recoveryLockedMarket: null,
                 autopilotAccumulatedLoss: autopilotAccumulatedLossRef.current,
                 autopilotRealLossStreak: 0,
                 autopilotVirtualLossCount: 0,
@@ -4213,17 +4292,37 @@ export default function App() {
                 autopilotSessionPnl: autopilotSessionPnlRef.current,
               });
 
+              pendingStructureBreakRef.current = null;
+              marketPendingBreaksRef.current = {};
+              if (selectedStrategyRef.current.id !== 'continuous_trade') {
+                lastExecutedCandleEpochRef.current = wallEpochAuto;
+                minNextSignalCandleEpochRef.current = wallEpochAuto + 60;
+              } else {
+                minNextSignalCandleEpochRef.current = 0;
+              }
+
               setBotStatusMessage(
                 `[Autopilot Streak Breaker WON]: Virtual trade #${contractId} on ${autoSymName} WON! Streak broken -> Returning to REAL ACCOUNT (${resumedPlan.phaseLabel}: $${resumedPlan.nextStake.toFixed(2)} | Recovery Loss: $${autopilotAccumulatedLossRef.current.toFixed(2)}).`
               );
             } else {
               setAutopilotVirtualWinCount(nextVWins);
               autopilotVirtualWinCountRef.current = nextVWins;
+              setCycleLossCount(0);
+              cycleLossCountRef.current = 0;
+              setIsPausedAwaitingSignal(false);
+              isPausedAwaitingSignalRef.current = false;
+              setRecoveryLockedMarket(null);
+              recoveryLockedMarketRef.current = null;
+              pausedFromMarketRef.current = null;
+
               autoRecoveryStorage.saveMartingaleState({
                 currentMartingaleStep: autopilotRealLossStreakRef.current,
                 accumulatedLoss: autopilotAccumulatedLossRef.current,
                 startingBalance: startingBalanceRef.current,
-                currentPhase: 1,
+                currentPhase: currentPhaseRef.current || 1,
+                cycleLossCount: 0,
+                isPausedAwaitingSignal: false,
+                recoveryLockedMarket: null,
                 autopilotAccumulatedLoss: autopilotAccumulatedLossRef.current,
                 autopilotRealLossStreak: autopilotRealLossStreakRef.current,
                 autopilotVirtualLossCount: autopilotVirtualLossCountRef.current,
@@ -4244,6 +4343,43 @@ export default function App() {
             setAutopilotIsVirtual(true);
             autopilotIsVirtualRef.current = true;
 
+            const isPauseActiveV = p.pauseTradeEnabled !== false;
+            const pauseLimitV = Math.max(1, p.pauseLossThreshold ?? 2);
+            const nextPhaseLossV = cycleLossCountRef.current + 1;
+            const shouldPauseV = isPauseActiveV && nextPhaseLossV >= pauseLimitV;
+
+            const lossSymCandlesV = autoTradeSymbol === p.symbol ? candlesRef.current : marketCandlesRef.current[autoTradeSymbol];
+            const latestCandleEpochV = lossSymCandlesV && lossSymCandlesV.length > 0
+              ? lossSymCandlesV[lossSymCandlesV.length - 1].epoch
+              : wallEpochAuto;
+            const effectiveSettleEpochV = Math.max(latestCandleEpochV, wallEpochAuto);
+            const nextFreshEpochV = secondInCandleAuto <= 5 ? effectiveSettleEpochV : effectiveSettleEpochV + 60;
+
+            if (shouldPauseV) {
+              const nextPhaseV = (currentPhaseRef.current || 1) + 1;
+              setCurrentPhase(nextPhaseV);
+              currentPhaseRef.current = nextPhaseV;
+              setCycleLossCount(0);
+              cycleLossCountRef.current = 0;
+              setIsPausedAwaitingSignal(true);
+              isPausedAwaitingSignalRef.current = true;
+              setRecoveryLockedMarket(null);
+              recoveryLockedMarketRef.current = null;
+              pausedFromMarketRef.current = null;
+            } else if (isPauseActiveV) {
+              setCycleLossCount(nextPhaseLossV);
+              cycleLossCountRef.current = nextPhaseLossV;
+              setIsPausedAwaitingSignal(false);
+              isPausedAwaitingSignalRef.current = false;
+            } else {
+              setCycleLossCount(0);
+              cycleLossCountRef.current = 0;
+              setIsPausedAwaitingSignal(false);
+              isPausedAwaitingSignalRef.current = false;
+              setRecoveryLockedMarket(null);
+              recoveryLockedMarketRef.current = null;
+            }
+
             const stayPlan = calculateAutopilotPlan({
               riskAmount: Number(p.autopilotRiskAmount ?? 0),
               accountBalance: getSettledAccountBalanceRef(),
@@ -4260,7 +4396,10 @@ export default function App() {
               currentMartingaleStep: autopilotRealLossStreakRef.current,
               accumulatedLoss: autopilotAccumulatedLossRef.current,
               startingBalance: startingBalanceRef.current,
-              currentPhase: 1,
+              currentPhase: currentPhaseRef.current,
+              cycleLossCount: cycleLossCountRef.current,
+              isPausedAwaitingSignal: isPausedAwaitingSignalRef.current,
+              recoveryLockedMarket: recoveryLockedMarketRef.current,
               autopilotAccumulatedLoss: autopilotAccumulatedLossRef.current,
               autopilotRealLossStreak: autopilotRealLossStreakRef.current,
               autopilotVirtualLossCount: nextVLosses,
@@ -4270,34 +4409,65 @@ export default function App() {
             });
 
             setBotStatusMessage(
-              `[Autopilot Virtual Probe]: Simulated loss #${nextVLosses} absorbed ($0.00 real risk)! Staying in Virtual until ${stayPlan.requiredVirtualWins} Virtual Win before deploying $${stayPlan.armedRealStake.toFixed(2)}.`
+              shouldPauseV
+                ? `[Autopilot Virtual Probe | Post-Martingale Paused (${pauseLimitV}/${pauseLimitV})]: Simulated loss #${nextVLosses} absorbed ($0.00 real risk). Post-Martingale paused — awaiting NEW signal until ${stayPlan.requiredVirtualWins} Virtual Win!`
+                : `[Autopilot Virtual Probe${isPauseActiveV ? ` | Attempt ${nextPhaseLossV}/${pauseLimitV}` : ''}]: Simulated loss #${nextVLosses} absorbed ($0.00 real risk)! Staying in Virtual until ${stayPlan.requiredVirtualWins} Virtual Win before deploying $${stayPlan.armedRealStake.toFixed(2)}.`
             );
 
-            if (isAutoTradingRef.current && selectedStrategyRef.current.id === 'smc_structure_confluence' && secondInCandleAuto >= 58) {
-              pending59sReentryMarketsRef.current.add(autoTradeSymbol);
-              setTimeout(() => {
-                pending59sReentryMarketsRef.current.delete(autoTradeSymbol);
-                if (!isAutoTradingRef.current || selectedStrategyRef.current.id !== 'smc_structure_confluence') return;
-                if (checkTakeProfitAndStopLoss(tradeRecordsRef.current)) return;
-                if (activeTradeRef.current || activeTradesRef.current.size > 0 || isExecutingTradeRef.current || isTradePendingRef.current) return;
-                marketPendingBreaksRef.current[autoTradeSymbol] = null;
-                if (autoTradeSymbol === paramsRef.current.symbol) pendingStructureBreakRef.current = null;
-                const curSec = Math.floor(Date.now() / 1000);
-                const wEpoch = curSec - (curSec % 60);
-                lastExecutedCandleEpochRef.current = wEpoch;
-                marketLastExecutedCandleEpochRef.current[autoTradeSymbol] = wEpoch;
-                const smcNow = autoTradeSymbol === paramsRef.current.symbol ? latestSmcResultRef.current : marketSmcRef.current[autoTradeSymbol];
-                const trendDir = smcNow?.currentTrend === 'BEARISH' ? 'PUT' : (smcNow?.currentTrend === 'BULLISH' ? 'CALL' : null);
-                const chosenType: 'CALL' | 'PUT' = trendDir || (finishedTrade.contractType === 'PUT' ? 'PUT' : 'CALL') || lastTradeDirectionRef.current || 'CALL';
-                const nextStakeNow = calculateCurrentStake();
-                executeTradeRef.current(chosenType, nextStakeNow, undefined, autoTradeSymbol, autoSymName);
-              }, 0);
+            pendingStructureBreakRef.current = null;
+            marketPendingBreaksRef.current = {};
+            if (selectedStrategyRef.current.id !== 'continuous_trade') {
+              lastExecutedCandleEpochRef.current = secondInCandleAuto > 5 ? effectiveSettleEpochV : effectiveSettleEpochV - 60;
+              marketLastExecutedCandleEpochRef.current[autoTradeSymbol] = secondInCandleAuto > 5 ? effectiveSettleEpochV : effectiveSettleEpochV - 60;
+              if (shouldPauseV) {
+                minNextSignalCandleEpochRef.current = nextFreshEpochV;
+                marketMinNextSignalCandleEpochRef.current[autoTradeSymbol] = nextFreshEpochV;
+                if (latestSmcResultRef.current?.structures) {
+                  latestSmcResultRef.current.structures.forEach((s) => {
+                    if (s.breakTime < nextFreshEpochV) tradedStructureIdsRef.current.add(s.id);
+                  });
+                }
+                Object.keys(marketSmcRef.current).forEach((sym) => {
+                  const smc = marketSmcRef.current[sym];
+                  if (smc?.structures) {
+                    smc.structures.forEach((s) => {
+                      if (s.breakTime < nextFreshEpochV) tradedStructureIdsRef.current.add(s.id);
+                    });
+                  }
+                });
+              } else {
+                minNextSignalCandleEpochRef.current = 0;
+                marketMinNextSignalCandleEpochRef.current[autoTradeSymbol] = 0;
+                if (isAutoTradingRef.current && selectedStrategyRef.current.id === 'smc_structure_confluence' && !isPausedAwaitingSignalRef.current && secondInCandleAuto >= 58) {
+                  pending59sReentryMarketsRef.current.add(autoTradeSymbol);
+                  setTimeout(() => {
+                    pending59sReentryMarketsRef.current.delete(autoTradeSymbol);
+                    if (!isAutoTradingRef.current || selectedStrategyRef.current.id !== 'smc_structure_confluence' || isPausedAwaitingSignalRef.current) return;
+                    if (checkTakeProfitAndStopLoss(tradeRecordsRef.current)) return;
+                    if (activeTradeRef.current || activeTradesRef.current.size > 0 || isExecutingTradeRef.current || isTradePendingRef.current) return;
+                    marketPendingBreaksRef.current[autoTradeSymbol] = null;
+                    if (autoTradeSymbol === paramsRef.current.symbol) pendingStructureBreakRef.current = null;
+                    const curSec = Math.floor(Date.now() / 1000);
+                    const wEpoch = curSec - (curSec % 60);
+                    lastExecutedCandleEpochRef.current = wEpoch;
+                    marketLastExecutedCandleEpochRef.current[autoTradeSymbol] = wEpoch;
+                    const smcNow = autoTradeSymbol === paramsRef.current.symbol ? latestSmcResultRef.current : marketSmcRef.current[autoTradeSymbol];
+                    const trendDir = smcNow?.currentTrend === 'BEARISH' ? 'PUT' : (smcNow?.currentTrend === 'BULLISH' ? 'CALL' : null);
+                    const chosenType: 'CALL' | 'PUT' = trendDir || (finishedTrade.contractType === 'PUT' ? 'PUT' : 'CALL') || lastTradeDirectionRef.current || 'CALL';
+                    const nextStakeNow = calculateCurrentStake();
+                    executeTradeRef.current(chosenType, nextStakeNow, undefined, autoTradeSymbol, autoSymName);
+                  }, 0);
+                }
+              }
+            } else {
+              minNextSignalCandleEpochRef.current = shouldPauseV ? nextFreshEpochV : 0;
+              marketMinNextSignalCandleEpochRef.current[autoTradeSymbol] = shouldPauseV ? nextFreshEpochV : 0;
             }
           }
           return;
         }
 
-        // REAL trade settlement under Autopilot
+        // REAL trade settlement under Autopilot (respects full Post-Martingale phase, pause & lock logic)
         if (isWon) {
           preWinPhaseStateRef.current.set(contractId, {
             cycleLossCount: cycleLossCountRef.current,
@@ -4351,10 +4521,13 @@ export default function App() {
           currentMartingaleStepRef.current = nextAccLoss > 0.01 ? 1 : 0;
           setCycleLossCount(0);
           cycleLossCountRef.current = 0;
+          setCurrentPhase(1);
+          currentPhaseRef.current = 1;
           setIsPausedAwaitingSignal(false);
           isPausedAwaitingSignalRef.current = false;
           setRecoveryLockedMarket(null);
           recoveryLockedMarketRef.current = null;
+          pausedFromMarketRef.current = null;
           pendingStructureBreakRef.current = null;
           marketPendingBreaksRef.current = {};
 
@@ -4388,7 +4561,7 @@ export default function App() {
 
           setBotStatusMessage(
             nextAccLoss <= 0.01
-              ? `[Autopilot WON]: Trade #${contractId} on ${autoSymName} WON (+$${winProfit.toFixed(2)})! Drawdown cleared -> Returning to Base Lot $${nextPlan.baseStake.toFixed(2)} | Remaining Budget: $${nextPlan.remainingBudget.toFixed(2)}.`
+              ? `[Autopilot WON]: Trade #${contractId} on ${autoSymName} WON (+$${winProfit.toFixed(2)})! Drawdown cleared -> Returning to Base Lot $${nextPlan.baseStake.toFixed(2)} | All volatilities free & Remaining Budget: $${nextPlan.remainingBudget.toFixed(2)}.`
               : `[Autopilot WON]: Trade #${contractId} on ${autoSymName} WON (+$${winProfit.toFixed(2)})! Remaining recovery reduced to $${nextAccLoss.toFixed(2)} -> Next Smart Lot $${nextPlan.nextStake.toFixed(2)} (${nextPlan.phaseLabel}).`
           );
 
@@ -4442,7 +4615,7 @@ export default function App() {
           checkTakeProfitAndStopLoss(resolvedSnapshot);
           return;
         } else {
-          // Real Loss under Autopilot
+          // Real Loss under Autopilot (Follows ALL Post-Martingale phase, pause & lock rules)
           const lossStake = Number(finishedTrade.stake || 0);
           preLossPhaseStateRef.current.set(contractId, {
             currentMartingaleStep: currentMartingaleStepRef.current,
@@ -4507,57 +4680,163 @@ export default function App() {
           accumulatedLossRef.current = nextAccLoss;
           setCurrentMartingaleStep(nextStreak);
           currentMartingaleStepRef.current = nextStreak;
-          setCycleLossCount(0);
-          cycleLossCountRef.current = 0;
-          setIsPausedAwaitingSignal(false);
-          isPausedAwaitingSignalRef.current = false;
-          setRecoveryLockedMarket(null);
-          recoveryLockedMarketRef.current = null;
 
-          autoRecoveryStorage.saveMartingaleState({
-            currentMartingaleStep: nextStreak,
-            cycleLossCount: 0,
-            isPausedAwaitingSignal: false,
-            recoveryLockedMarket: null,
-            startingBalance: startingBalanceRef.current,
-            accumulatedLoss: nextAccLoss,
-            currentPhase: 1,
-            autopilotAccumulatedLoss: nextAccLoss,
-            autopilotRealLossStreak: nextStreak,
-            autopilotVirtualLossCount: 0,
-            autopilotVirtualWinCount: 0,
-            autopilotIsVirtual: shouldEngageVirtual,
-            autopilotSessionPnl: nextSessionPnl,
-          });
+          const isPauseActiveAuto = p.pauseTradeEnabled !== false;
+          const pauseLimitAuto = Math.max(1, p.pauseLossThreshold ?? 2);
+          const nextPhaseLossCount = cycleLossCountRef.current + 1;
+          const currentPhaseNum = currentPhaseRef.current || 1;
+          const lockedInfoAuto = { symbol: autoTradeSymbol, symbolName: autoSymName };
 
-          setBotStatusMessage(
-            shouldEngageVirtual
-              ? `[Autopilot Streak Breaker]: Real loss #${nextStreak} (-$${lossStake.toFixed(2)}) on ${autoSymName}. Protecting remaining $${lossPlan.remainingBudget.toFixed(2)} budget -> Engaging Virtual Probe until ${lossPlan.requiredVirtualWins} Virtual Win!`
-              : `[Autopilot Recovery]: Loss #${nextStreak} (-$${lossStake.toFixed(2)}) on ${autoSymName}. Next Smart Lot: $${lossPlan.nextStake.toFixed(2)} (${lossPlan.phaseLabel}) | Remaining Budget: $${lossPlan.remainingBudget.toFixed(2)}.`
-          );
+          const lossSymCandlesAuto = autoTradeSymbol === p.symbol ? candlesRef.current : marketCandlesRef.current[autoTradeSymbol];
+          const latestCandleEpochAuto = lossSymCandlesAuto && lossSymCandlesAuto.length > 0
+            ? lossSymCandlesAuto[lossSymCandlesAuto.length - 1].epoch
+            : wallEpochAuto;
+          const effectiveSettleEpochAuto = Math.max(latestCandleEpochAuto, wallEpochAuto);
+          const nextFreshEpochAuto = secondInCandleAuto <= 5 ? effectiveSettleEpochAuto : effectiveSettleEpochAuto + 60;
 
-          const stoppedAuto = checkTakeProfitAndStopLoss(resolvedSnapshot);
-          if (!stoppedAuto && isAutoTradingRef.current && selectedStrategyRef.current.id === 'smc_structure_confluence' && secondInCandleAuto >= 58) {
-            pending59sReentryMarketsRef.current.add(autoTradeSymbol);
-            setTimeout(() => {
-              pending59sReentryMarketsRef.current.delete(autoTradeSymbol);
-              if (!isAutoTradingRef.current || selectedStrategyRef.current.id !== 'smc_structure_confluence') return;
-              if (checkTakeProfitAndStopLoss(tradeRecordsRef.current)) return;
-              if (activeTradeRef.current || activeTradesRef.current.size > 0 || isExecutingTradeRef.current || isTradePendingRef.current) return;
-              marketPendingBreaksRef.current[autoTradeSymbol] = null;
-              if (autoTradeSymbol === paramsRef.current.symbol) pendingStructureBreakRef.current = null;
-              const curSec = Math.floor(Date.now() / 1000);
-              const wEpoch = curSec - (curSec % 60);
-              lastExecutedCandleEpochRef.current = wEpoch;
-              marketLastExecutedCandleEpochRef.current[autoTradeSymbol] = wEpoch;
-              const smcNow = autoTradeSymbol === paramsRef.current.symbol ? latestSmcResultRef.current : marketSmcRef.current[autoTradeSymbol];
-              const trendDir = smcNow?.currentTrend === 'BEARISH' ? 'PUT' : (smcNow?.currentTrend === 'BULLISH' ? 'CALL' : null);
-              const chosenType: 'CALL' | 'PUT' = trendDir || (finishedTrade.contractType === 'PUT' ? 'PUT' : 'CALL') || lastTradeDirectionRef.current || 'CALL';
-              const nextStakeNow = calculateCurrentStake();
-              executeTradeRef.current(chosenType, nextStakeNow, undefined, autoTradeSymbol, autoSymName);
-            }, 0);
+          if (isPauseActiveAuto && nextPhaseLossCount >= pauseLimitAuto) {
+            if (selectedStrategyRef.current.id !== 'continuous_trade') {
+              const executedEpochMark = secondInCandleAuto > 5 ? effectiveSettleEpochAuto : effectiveSettleEpochAuto - 60;
+              lastExecutedCandleEpochRef.current = executedEpochMark;
+              marketLastExecutedCandleEpochRef.current[autoTradeSymbol] = executedEpochMark;
+            }
+            const nextPhase = currentPhaseNum + 1;
+            setCurrentPhase(nextPhase);
+            currentPhaseRef.current = nextPhase;
+            setCycleLossCount(0);
+            cycleLossCountRef.current = 0;
+            setRecoveryLockedMarket(null);
+            recoveryLockedMarketRef.current = null;
+            pausedFromMarketRef.current = null;
+            setIsPausedAwaitingSignal(true);
+            isPausedAwaitingSignalRef.current = true;
+
+            minNextSignalCandleEpochRef.current = nextFreshEpochAuto;
+            marketMinNextSignalCandleEpochRef.current[autoTradeSymbol] = nextFreshEpochAuto;
+
+            pendingStructureBreakRef.current = null;
+            marketPendingBreaksRef.current = {};
+
+            if (latestSmcResultRef.current?.structures) {
+              latestSmcResultRef.current.structures.forEach((s) => {
+                if (s.breakTime < nextFreshEpochAuto) {
+                  tradedStructureIdsRef.current.add(s.id);
+                }
+              });
+            }
+            Object.keys(marketSmcRef.current).forEach((sym) => {
+              const smc = marketSmcRef.current[sym];
+              if (smc?.structures) {
+                smc.structures.forEach((s) => {
+                  if (s.breakTime < nextFreshEpochAuto) {
+                    tradedStructureIdsRef.current.add(s.id);
+                  }
+                });
+              }
+            });
+            const checkSymsAuto = multiMarketEnabledRef.current ? selectedMarketsRef.current : [p.symbol];
+            checkSymsAuto.forEach((sym) => {
+              const bgSmc = sym === p.symbol ? latestSmcResultRef.current : marketSmcRef.current[sym];
+              const q =
+                sym === p.symbol && ticksRef.current.length > 0
+                  ? ticksRef.current[ticksRef.current.length - 1].quote
+                  : marketTicksRef.current[sym]?.quote;
+              if (bgSmc && q !== undefined && q !== null) {
+                if (bgSmc.activeSwingHigh && q >= bgSmc.activeSwingHigh.price) {
+                  tradedStructureIdsRef.current.add(`${sym}-swing-high-${bgSmc.activeSwingHigh.time}-${bgSmc.activeSwingHigh.price.toFixed(4)}`);
+                  tradedStructureIdsRef.current.add(`live-break-high-${sym}-${bgSmc.activeSwingHigh.time}-${bgSmc.activeSwingHigh.price.toFixed(4)}`);
+                }
+                if (bgSmc.activeSwingLow && q <= bgSmc.activeSwingLow.price) {
+                  tradedStructureIdsRef.current.add(`${sym}-swing-low-${bgSmc.activeSwingLow.time}-${bgSmc.activeSwingLow.price.toFixed(4)}`);
+                  tradedStructureIdsRef.current.add(`live-break-low-${sym}-${bgSmc.activeSwingLow.time}-${bgSmc.activeSwingLow.price.toFixed(4)}`);
+                }
+              }
+            });
+
+            autoRecoveryStorage.saveMartingaleState({
+              currentMartingaleStep: nextStreak,
+              cycleLossCount: 0,
+              isPausedAwaitingSignal: true,
+              recoveryLockedMarket: null,
+              startingBalance: startingBalanceRef.current,
+              accumulatedLoss: nextAccLoss,
+              currentPhase: nextPhase,
+              autopilotAccumulatedLoss: nextAccLoss,
+              autopilotRealLossStreak: nextStreak,
+              autopilotVirtualLossCount: 0,
+              autopilotVirtualWinCount: 0,
+              autopilotIsVirtual: shouldEngageVirtual,
+              autopilotSessionPnl: nextSessionPnl,
+            });
+
+            setBotStatusMessage(
+              `[Post-Martingale Limit Reached (${pauseLimitAuto}/${pauseLimitAuto} Losses)]: ${
+                shouldEngageVirtual
+                  ? `Autopilot Streak Breaker engaged -> Paused next-candle re-entry. Awaiting a NEW signal to execute Virtual Probe (Remaining Budget: $${lossPlan.remainingBudget.toFixed(2)})`
+                  : `Autopilot Smart Lot $${lossPlan.nextStake.toFixed(2)} (${lossPlan.phaseLabel}) armed -> Paused next-candle re-entry. Awaiting a NEW signal from any volatility (Remaining Budget: $${lossPlan.remainingBudget.toFixed(2)})`
+              }...`
+            );
+
+            checkTakeProfitAndStopLoss(resolvedSnapshot);
+            return;
+          } else {
+            const storedCycleCountAuto = isPauseActiveAuto ? nextPhaseLossCount : 0;
+            const targetLockedAuto = isPauseActiveAuto ? lockedInfoAuto : null;
+            setCycleLossCount(storedCycleCountAuto);
+            cycleLossCountRef.current = storedCycleCountAuto;
+            setRecoveryLockedMarket(targetLockedAuto);
+            recoveryLockedMarketRef.current = targetLockedAuto;
+            setIsPausedAwaitingSignal(false);
+            isPausedAwaitingSignalRef.current = false;
+            pausedFromMarketRef.current = null;
+            lastTradeDirectionRef.current = (finishedTrade.contractType === 'PUT' ? 'PUT' : 'CALL') as 'CALL' | 'PUT';
+
+            autoRecoveryStorage.saveMartingaleState({
+              currentMartingaleStep: nextStreak,
+              cycleLossCount: storedCycleCountAuto,
+              isPausedAwaitingSignal: false,
+              recoveryLockedMarket: targetLockedAuto,
+              startingBalance: startingBalanceRef.current,
+              accumulatedLoss: nextAccLoss,
+              currentPhase: currentPhaseNum,
+              autopilotAccumulatedLoss: nextAccLoss,
+              autopilotRealLossStreak: nextStreak,
+              autopilotVirtualLossCount: 0,
+              autopilotVirtualWinCount: 0,
+              autopilotIsVirtual: shouldEngageVirtual,
+              autopilotSessionPnl: nextSessionPnl,
+            });
+
+            const attemptPrefix = isPauseActiveAuto ? `[Attempt ${nextPhaseLossCount}/${pauseLimitAuto} Lost] ` : '';
+            setBotStatusMessage(
+              shouldEngageVirtual
+                ? `${attemptPrefix}[Autopilot Streak Breaker]: Real loss #${nextStreak} (-$${lossStake.toFixed(2)}) on ${autoSymName}. Protecting remaining $${lossPlan.remainingBudget.toFixed(2)} budget -> Engaging Virtual Probe until ${lossPlan.requiredVirtualWins} Virtual Win!`
+                : `${attemptPrefix}[Autopilot Recovery]: Loss #${nextStreak} (-$${lossStake.toFixed(2)}) on ${autoSymName}. Next Smart Lot: $${lossPlan.nextStake.toFixed(2)} (${lossPlan.phaseLabel}) | Remaining Budget: $${lossPlan.remainingBudget.toFixed(2)}.`
+            );
+
+            const stoppedAuto = checkTakeProfitAndStopLoss(resolvedSnapshot);
+            if (!stoppedAuto && isAutoTradingRef.current && selectedStrategyRef.current.id === 'smc_structure_confluence' && !isPausedAwaitingSignalRef.current && secondInCandleAuto >= 58) {
+              pending59sReentryMarketsRef.current.add(autoTradeSymbol);
+              setTimeout(() => {
+                pending59sReentryMarketsRef.current.delete(autoTradeSymbol);
+                if (!isAutoTradingRef.current || selectedStrategyRef.current.id !== 'smc_structure_confluence' || isPausedAwaitingSignalRef.current) return;
+                if (checkTakeProfitAndStopLoss(tradeRecordsRef.current)) return;
+                if (activeTradeRef.current || activeTradesRef.current.size > 0 || isExecutingTradeRef.current || isTradePendingRef.current) return;
+                marketPendingBreaksRef.current[autoTradeSymbol] = null;
+                if (autoTradeSymbol === paramsRef.current.symbol) pendingStructureBreakRef.current = null;
+                const curSec = Math.floor(Date.now() / 1000);
+                const wEpoch = curSec - (curSec % 60);
+                lastExecutedCandleEpochRef.current = wEpoch;
+                marketLastExecutedCandleEpochRef.current[autoTradeSymbol] = wEpoch;
+                const smcNow = autoTradeSymbol === paramsRef.current.symbol ? latestSmcResultRef.current : marketSmcRef.current[autoTradeSymbol];
+                const trendDir = smcNow?.currentTrend === 'BEARISH' ? 'PUT' : (smcNow?.currentTrend === 'BULLISH' ? 'CALL' : null);
+                const chosenType: 'CALL' | 'PUT' = trendDir || (finishedTrade.contractType === 'PUT' ? 'PUT' : 'CALL') || lastTradeDirectionRef.current || 'CALL';
+                const nextStakeNow = calculateCurrentStake();
+                executeTradeRef.current(chosenType, nextStakeNow, undefined, autoTradeSymbol, autoSymName);
+              }, 0);
+            }
+            return;
           }
-          return;
         }
       }
 
@@ -8519,7 +8798,7 @@ export default function App() {
               ? `Scanning ${activeCount} Volatilities`
               : `Monitoring ${paramsRef.current.symbolName} (${quoteStr})`;
             setBotStatusMessage(
-              `[Autopilot | ${apLabel} | Lot: $${currentStake.toFixed(2)} | Rem Risk: $${liveAutoPlan.remainingBudget.toFixed(2)} | Candle ${secondInCandle}s/60s]: ${targetHint}`
+              `[Autopilot | ${apLabel} | Lot: $${currentStake.toFixed(2)} | Rem Risk: $${liveAutoPlan.remainingBudget.toFixed(2)} | Candle ${secondInCandle}s/60s${pauseIndicator}]: ${targetHint}`
             );
           } else if (isInVirtualSwitchRef.current) {
             const curBox = currentVirtualSwitchStageRef.current;
@@ -11356,6 +11635,15 @@ export default function App() {
               setAutopilotIsVirtual(false);
               autopilotIsVirtualRef.current = false;
             }
+            if (newParams.pauseTradeEnabled === false) {
+              setIsPausedAwaitingSignal(false);
+              isPausedAwaitingSignalRef.current = false;
+              setRecoveryLockedMarket(null);
+              recoveryLockedMarketRef.current = null;
+              setCycleLossCount(0);
+              cycleLossCountRef.current = 0;
+              pausedFromMarketRef.current = null;
+            }
             if (newParams.virtualHookEnabled === false) {
               setIsInVirtualHook(false);
               isInVirtualHookRef.current = false;
@@ -11497,6 +11785,9 @@ export default function App() {
 
             autoRecoveryStorage.saveMartingaleState({
               currentMartingaleStep: currentMartingaleStepRef.current,
+              cycleLossCount: newParams.pauseTradeEnabled === false ? 0 : cycleLossCountRef.current,
+              isPausedAwaitingSignal: newParams.pauseTradeEnabled === false ? false : isPausedAwaitingSignalRef.current,
+              recoveryLockedMarket: newParams.pauseTradeEnabled === false ? null : recoveryLockedMarketRef.current,
               accumulatedLoss: accumulatedLossRef.current,
               startingBalance: startingBalanceRef.current,
               currentPhase: currentPhaseRef.current,
