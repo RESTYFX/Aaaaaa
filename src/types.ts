@@ -149,6 +149,8 @@ export interface TradeParameters {
   virtualCountThreshold?: number; // Number of consecutive virtual losses before switching to real account (default: 3)
   individualMultiMarketEnabled?: boolean; // Enable/disable Individual Multi-Market with independent Martingale per market
   maxConcurrentTrades?: number; // Maximum number of trades at a time in individual multi-market mode (default: 1)
+  autopilotEnabled?: boolean; // Enable/disable Autopilot smart money management
+  autopilotRiskAmount?: number; // Maximum capital user is willing to risk under Autopilot
 }
 
 export interface MarketMartingaleState {

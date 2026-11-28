@@ -21,6 +21,7 @@ interface InInterModeMartingaleSectionProps {
   currency?: string;
   isInModeShiftVirtual?: boolean;
   modeShiftVirtualLosses?: number;
+  disabled?: boolean;
 }
 
 export const InInterModeMartingaleSection: React.FC<InInterModeMartingaleSectionProps> = ({
@@ -34,6 +35,7 @@ export const InInterModeMartingaleSection: React.FC<InInterModeMartingaleSection
   currentCalculatedStake = 0,
   isInModeShiftVirtual = false,
   modeShiftVirtualLosses = 0,
+  disabled = false,
 }) => {
   const [isMaximized, setIsMaximized] = useState<boolean>(() => {
     return autoRecoveryStorage.loadInInterModeMaximized();
@@ -86,7 +88,9 @@ export const InInterModeMartingaleSection: React.FC<InInterModeMartingaleSection
     <div
       id="in-inter-mode-card"
       className={`rounded-xl border transition-all ${
-        isEnabled
+        disabled
+          ? 'bg-zinc-950/40 border-zinc-800/60 opacity-45 pointer-events-none select-none'
+          : isEnabled
           ? 'bg-zinc-950/70 border-cyan-500/40 shadow-sm shadow-cyan-950/20'
           : 'bg-zinc-950/50 border-zinc-800/80'
       } p-2.5 sm:p-3 space-y-2.5`}
@@ -166,15 +170,17 @@ export const InInterModeMartingaleSection: React.FC<InInterModeMartingaleSection
 
           {/* Toggle Switch */}
           <div className="flex items-center gap-1.5">
-            <span className={`text-[10px] font-mono font-bold ${isEnabled ? 'text-cyan-400' : 'text-zinc-500'}`}>
-              {isEnabled ? 'ON' : 'OFF'}
+            <span className={`text-[10px] font-mono font-bold ${isEnabled && !disabled ? 'text-cyan-400' : 'text-zinc-500'}`}>
+              {disabled ? 'AUTO' : isEnabled ? 'ON' : 'OFF'}
             </span>
             <button
               id="toggle-in-inter-mode-btn"
               type="button"
+              disabled={disabled}
               role="switch"
-              aria-checked={isEnabled}
+              aria-checked={isEnabled && !disabled}
               onClick={() => {
+                if (disabled) return;
                 const nextState = !isEnabled;
                 onUpdateParams({ inInterModeEnabled: nextState });
                 const persistedState = autoRecoveryStorage.loadInInterModeMaximized();
@@ -182,13 +188,13 @@ export const InInterModeMartingaleSection: React.FC<InInterModeMartingaleSection
                   handleToggleMaximize(true);
                 }
               }}
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                isEnabled ? 'bg-cyan-600' : 'bg-zinc-700 hover:bg-zinc-600'
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:cursor-not-allowed ${
+                isEnabled && !disabled ? 'bg-cyan-600' : 'bg-zinc-700 hover:bg-zinc-600'
               }`}
             >
               <span
                 className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                  isEnabled ? 'translate-x-4' : 'translate-x-0'
+                  isEnabled && !disabled ? 'translate-x-4' : 'translate-x-0'
                 }`}
               />
             </button>

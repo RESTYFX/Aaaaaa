@@ -19,7 +19,11 @@ import {
   Info,
   Pause,
   Calculator,
+  Cpu,
+  ShieldCheck,
+  AlertTriangle,
 } from 'lucide-react';
+import { AutopilotPlan, MIN_DERIV_STAKE } from '../utils/autopilotEngine';
 
 interface TradingSectionProps {
   params: TradeParameters;
@@ -75,6 +79,13 @@ interface TradingSectionProps {
   marketMartingaleStates?: Record<string, MarketMartingaleState>;
   onResetAllMarketMartingales?: () => void;
   activeTradeSymbols?: string[];
+  availableBalance?: number;
+  autopilotPlan?: AutopilotPlan;
+  autopilotAccumulatedLoss?: number;
+  autopilotRealLossStreak?: number;
+  autopilotVirtualLossCount?: number;
+  autopilotVirtualWinCount?: number;
+  autopilotIsVirtual?: boolean;
 }
 
 export const TradingSection: React.FC<TradingSectionProps> = ({
@@ -130,13 +141,25 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
   marketMartingaleStates = {},
   onResetAllMarketMartingales,
   activeTradeSymbols = [],
+  availableBalance = 0,
+  autopilotPlan,
+  autopilotAccumulatedLoss = 0,
+  autopilotRealLossStreak = 0,
+  autopilotVirtualLossCount = 0,
+  autopilotVirtualWinCount = 0,
+  autopilotIsVirtual = false,
 }) => {
   const [tpInput, setTpInput] = React.useState<string>(() => String(params.takeProfit ?? 10));
   const [slInput, setSlInput] = React.useState<string>(() => String(params.stopLoss ?? 10));
   const [expiryInput, setExpiryInput] = React.useState<string>(() => String(Math.max(1, Math.round(params.duration || 1))));
+  const [riskInput, setRiskInput] = React.useState<string>(() => String(params.autopilotRiskAmount ?? 50));
   const [tpFocused, setTpFocused] = React.useState(false);
   const [slFocused, setSlFocused] = React.useState(false);
   const [expiryFocused, setExpiryFocused] = React.useState(false);
+  const [riskFocused, setRiskFocused] = React.useState(false);
+
+  const isAutopilot = Boolean(params.autopilotEnabled);
+  const effectiveBalance = Number.isFinite(availableBalance) ? Math.max(0, Number(availableBalance)) : 0;
 
   React.useEffect(() => {
     if (!tpFocused && params.takeProfit > 0) {
@@ -155,6 +178,12 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
       setExpiryInput(String(Math.max(1, Math.round(params.duration || 1))));
     }
   }, [params.duration, expiryFocused]);
+
+  React.useEffect(() => {
+    if (!riskFocused) {
+      setRiskInput(String(params.autopilotRiskAmount ?? 50));
+    }
+  }, [params.autopilotRiskAmount, riskFocused]);
 
   return (
     <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800/80 overflow-hidden backdrop-blur-sm">
@@ -196,6 +225,219 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
       </div>
 
       <div className="p-2.5 sm:p-4 md:p-5 space-y-3 sm:space-y-4">
+        {/* Autopilot Smart Money Management Card */}
+        <div
+          id="autopilot-card"
+          className={`p-3 sm:p-3.5 rounded-xl border transition-all ${
+            isAutopilot
+              ? autopilotPlan && !autopilotPlan.isValidRiskBudget
+                ? 'bg-rose-950/30 border-rose-500/50 shadow-md shadow-rose-950/20'
+                : 'bg-gradient-to-br from-emerald-950/40 via-zinc-900/95 to-cyan-950/30 border-emerald-500/50 shadow-md shadow-emerald-950/20'
+              : 'bg-zinc-950/70 border-zinc-800/80 hover:border-zinc-700'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div
+                className={`p-1.5 rounded-lg border ${
+                  isAutopilot
+                    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                    : 'bg-zinc-900 text-zinc-400 border-zinc-800'
+                }`}
+              >
+                <Cpu className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs sm:text-sm font-bold text-white tracking-wide">
+                    Autopilot
+                  </span>
+                  <span
+                    className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border ${
+                      isAutopilot
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                        : 'bg-zinc-900 text-zinc-500 border-zinc-800'
+                    }`}
+                  >
+                    {isAutopilot ? 'ON' : 'OFF'}
+                  </span>
+                  {isAutopilot && autopilotPlan && (
+                    <span
+                      className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
+                        !autopilotPlan.isValidRiskBudget || autopilotPlan.phase === 'budget_exhausted'
+                          ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                          : autopilotPlan.phase === 'virtual_probe'
+                          ? 'bg-purple-500/20 text-purple-300 border-purple-500/40 animate-pulse'
+                          : autopilotPlan.phase === 'recovery'
+                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                          : 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                      }`}
+                    >
+                      {autopilotPlan.phaseLabel}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-zinc-400 truncate">
+                  Smart adaptive lot sizing, streak protection & recovery within your chosen risk budget
+                </p>
+              </div>
+            </div>
+
+            <button
+              id="toggle-autopilot-btn"
+              type="button"
+              role="switch"
+              aria-checked={isAutopilot}
+              onClick={() => onUpdateParams({ autopilotEnabled: !isAutopilot })}
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                isAutopilot ? 'bg-emerald-500' : 'bg-zinc-700 hover:bg-zinc-600'
+              }`}
+            >
+              <span
+                className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                  isAutopilot ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
+          {isAutopilot && (
+            <div className="mt-3 pt-3 border-t border-zinc-800/80 space-y-2.5">
+              <div className="flex flex-wrap items-end justify-between gap-2.5">
+                <div className="flex-1 min-w-[180px]">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label htmlFor="autopilot-risk-input" className="text-[11px] font-semibold text-emerald-300">
+                      Risk Capital ({currency || 'USD'})
+                    </label>
+                    <span className="text-[10px] font-mono text-zinc-400">
+                      Account Balance: <strong className="text-white">${effectiveBalance.toFixed(2)}</strong>
+                    </span>
+                  </div>
+                  <div className="relative">
+                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 font-mono text-xs">$</span>
+                    <input
+                      id="autopilot-risk-input"
+                      type="number"
+                      min={MIN_DERIV_STAKE}
+                      step="any"
+                      value={riskInput}
+                      onFocus={() => setRiskFocused(true)}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setRiskInput(raw);
+                        const parsed = parseFloat(raw);
+                        if (!isNaN(parsed) && parsed >= 0) {
+                          onUpdateParams({ autopilotRiskAmount: parsed });
+                        }
+                      }}
+                      onBlur={() => {
+                        setRiskFocused(false);
+                        const parsed = parseFloat(riskInput);
+                        const valid = !isNaN(parsed) && parsed >= MIN_DERIV_STAKE
+                          ? Number(parsed.toFixed(2))
+                          : Math.max(MIN_DERIV_STAKE, Number((params.autopilotRiskAmount ?? 50).toFixed(2)));
+                        onUpdateParams({ autopilotRiskAmount: valid });
+                        setRiskInput(String(valid));
+                      }}
+                      className={`w-full bg-zinc-900 border rounded-lg pl-6 pr-2.5 py-1.5 text-xs font-mono font-bold text-white focus:outline-none focus:ring-1 ${
+                        autopilotPlan && !autopilotPlan.isValidRiskBudget
+                          ? 'border-rose-500/80 focus:ring-rose-500'
+                          : 'border-emerald-500/50 focus:ring-emerald-500'
+                      }`}
+                      placeholder="50.00"
+                    />
+                  </div>
+                </div>
+
+                {/* Quick Risk Presets */}
+                <div className="flex flex-wrap items-center gap-1">
+                  {[
+                    { label: '$25', value: 25 },
+                    { label: '$50', value: 50 },
+                    { label: '25%', value: Number((effectiveBalance * 0.25).toFixed(2)) },
+                    { label: '50%', value: Number((effectiveBalance * 0.5).toFixed(2)) },
+                    { label: 'Max', value: Number(effectiveBalance.toFixed(2)) },
+                  ].map((preset) => {
+                    const disabledPreset =
+                      effectiveBalance < MIN_DERIV_STAKE ||
+                      preset.value < MIN_DERIV_STAKE ||
+                      preset.value > effectiveBalance + 1e-6;
+                    const isActive = Math.abs((params.autopilotRiskAmount ?? 0) - preset.value) < 0.01 && !disabledPreset;
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        disabled={disabledPreset}
+                        onClick={() => {
+                          setRiskInput(String(preset.value));
+                          onUpdateParams({ autopilotRiskAmount: preset.value });
+                        }}
+                        className={`px-2 py-1.5 rounded-lg text-[10px] font-mono font-bold border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                          isActive
+                            ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                            : 'bg-zinc-900 border-zinc-700/80 text-zinc-300 hover:text-white hover:border-zinc-500'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {autopilotPlan && !autopilotPlan.isValidRiskBudget && autopilotPlan.validationError && (
+                <div className="p-2 rounded-lg bg-rose-500/15 border border-rose-500/40 flex items-center gap-2 text-[11px] text-rose-200">
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  <span>{autopilotPlan.validationError}</span>
+                </div>
+              )}
+
+              {autopilotPlan && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="p-2 rounded-lg bg-zinc-950/80 border border-zinc-800/80">
+                    <div className="text-[10px] text-zinc-400">Remaining Risk</div>
+                    <div className="text-xs font-mono font-bold text-emerald-400 mt-0.5">
+                      ${autopilotPlan.remainingBudget.toFixed(2)}{' '}
+                      <span className="text-[10px] text-zinc-500 font-normal">
+                        / ${autopilotPlan.effectiveBudget.toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-zinc-950/80 border border-zinc-800/80">
+                    <div className="text-[10px] text-zinc-400">Smart Lot</div>
+                    <div className="text-xs font-mono font-bold text-white mt-0.5">
+                      {autopilotIsVirtual ? (
+                        <span className="text-purple-300">Virtual Probe</span>
+                      ) : (
+                        `$${autopilotPlan.nextStake.toFixed(2)}`
+                      )}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-zinc-950/80 border border-zinc-800/80">
+                    <div className="text-[10px] text-zinc-400">Recovery Loss</div>
+                    <div className={`text-xs font-mono font-bold mt-0.5 ${autopilotAccumulatedLoss > 0 ? 'text-rose-400' : 'text-zinc-300'}`}>
+                      ${autopilotAccumulatedLoss.toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-zinc-950/80 border border-zinc-800/80">
+                    <div className="text-[10px] text-zinc-400">Loss Buffer</div>
+                    <div className="text-xs font-mono font-bold text-cyan-300 mt-0.5">
+                      ~{autopilotPlan.consecutiveLossBuffer} Losses
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center gap-1.5 text-[10px] text-zinc-400">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span>
+                  Manual Stake, Martingale, Stop Loss, In-Mode & Virtual modules are locked while Autopilot controls all lot sizing.
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Continuous Trade Strategy Banner */}
         {selectedStrategy?.id === 'continuous_trade' && (() => {
           const expiryMin = Math.max(1, Math.round(params.duration || 1));
@@ -221,10 +463,17 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
         {/* Trading Parameters 2-Column Grid (Active across mobile, tablet & desktop) */}
         <div className="grid grid-cols-2 gap-2 sm:gap-3">
           {/* 1. Base Stake (Row 1, Left) */}
-          <div className="p-2 sm:p-2.5 rounded-xl bg-zinc-950/60 border border-zinc-800/80 focus-within:border-[#ff444f]/60 transition-colors min-w-0">
-            <label htmlFor="stake-input" className="block text-[11px] sm:text-xs font-semibold text-zinc-300 mb-1 truncate">
-              Base Stake
-            </label>
+          <div className={`p-2 sm:p-2.5 rounded-xl bg-zinc-950/60 border border-zinc-800/80 focus-within:border-[#ff444f]/60 transition-colors min-w-0 ${isAutopilot ? 'opacity-55' : ''}`}>
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <label htmlFor="stake-input" className="block text-[11px] sm:text-xs font-semibold text-zinc-300 truncate">
+                Base Stake
+              </label>
+              {isAutopilot && (
+                <span className="text-[9px] font-mono font-bold px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  AUTO
+                </span>
+              )}
+            </div>
             <div className="relative">
               <span className="absolute left-2 top-1/2 -translate-y-1/2 text-zinc-500 font-mono text-xs">$</span>
               <input
@@ -232,19 +481,27 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
                 type="number"
                 min="0.35"
                 step="0.5"
+                disabled={isAutopilot}
                 value={params.stake}
                 onChange={(e) => onUpdateParams({ stake: Math.max(0.35, parseFloat(e.target.value) || 0.35) })}
-                className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg pl-5 pr-2 py-1 text-xs font-mono text-white focus:outline-none focus:ring-1 focus:ring-[#ff444f]"
+                className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg pl-5 pr-2 py-1 text-xs font-mono text-white focus:outline-none focus:ring-1 focus:ring-[#ff444f] disabled:cursor-not-allowed disabled:text-zinc-500"
                 placeholder="1.00"
               />
             </div>
           </div>
 
           {/* 2. Multiplier (Row 1, Right - opposite to Base Stake) */}
-          <div className="p-2 sm:p-2.5 rounded-xl bg-zinc-950/60 border border-zinc-800/80 focus-within:border-[#ff444f]/60 transition-colors min-w-0">
-            <label htmlFor="multiplier-input" className="block text-[11px] sm:text-xs font-semibold text-zinc-300 mb-1 truncate">
-              Multiplier
-            </label>
+          <div className={`p-2 sm:p-2.5 rounded-xl bg-zinc-950/60 border border-zinc-800/80 focus-within:border-[#ff444f]/60 transition-colors min-w-0 ${isAutopilot ? 'opacity-55' : ''}`}>
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <label htmlFor="multiplier-input" className="block text-[11px] sm:text-xs font-semibold text-zinc-300 truncate">
+                Multiplier
+              </label>
+              {isAutopilot && (
+                <span className="text-[9px] font-mono font-bold px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  AUTO
+                </span>
+              )}
+            </div>
             <div className="relative">
               <input
                 id="multiplier-input"
@@ -252,7 +509,7 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
                 min="1.0"
                 max="10.0"
                 step="0.1"
-                disabled={params.autoMartingaleEnabled}
+                disabled={isAutopilot || params.autoMartingaleEnabled}
                 value={params.multiplier}
                 onChange={(e) => onUpdateParams({ multiplier: Math.max(1.0, parseFloat(e.target.value) || 1.0) })}
                 className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-xs font-mono text-white focus:outline-none focus:ring-1 focus:ring-[#ff444f] disabled:cursor-not-allowed disabled:text-zinc-500"
@@ -298,10 +555,17 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
           </div>
 
           {/* 4. Stop Loss (Row 2, Right - under Multiplier) */}
-          <div className="p-2 sm:p-2.5 rounded-xl bg-zinc-950/60 border border-zinc-800/80 focus-within:border-rose-500/60 transition-colors min-w-0">
-            <label htmlFor="stop-loss-input" className="block text-[11px] sm:text-xs font-semibold text-rose-400 mb-1 truncate">
-              Stop Loss
-            </label>
+          <div className={`p-2 sm:p-2.5 rounded-xl bg-zinc-950/60 border border-zinc-800/80 focus-within:border-rose-500/60 transition-colors min-w-0 ${isAutopilot ? 'opacity-55' : ''}`}>
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <label htmlFor="stop-loss-input" className="block text-[11px] sm:text-xs font-semibold text-rose-400 truncate">
+                Stop Loss
+              </label>
+              {isAutopilot && (
+                <span className="text-[9px] font-mono font-bold px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  AUTO
+                </span>
+              )}
+            </div>
             <div className="relative">
               <span className="absolute left-2 top-1/2 -translate-y-1/2 text-zinc-500 font-mono text-xs">$</span>
               <input
@@ -309,6 +573,7 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
                 type="number"
                 min="0.01"
                 step="any"
+                disabled={isAutopilot}
                 value={slInput}
                 onFocus={() => setSlFocused(true)}
                 onChange={(e) => {
@@ -326,17 +591,24 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
                   onUpdateParams({ stopLoss: valid });
                   setSlInput(String(valid));
                 }}
-                className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg pl-5 pr-2 py-1 text-xs font-mono text-white focus:outline-none focus:ring-1 focus:ring-rose-500"
+                className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg pl-5 pr-2 py-1 text-xs font-mono text-white focus:outline-none focus:ring-1 focus:ring-rose-500 disabled:cursor-not-allowed disabled:text-zinc-500"
                 placeholder="10.00"
               />
             </div>
           </div>
 
           {/* 5. Maximum Martingale (Row 3, Left - under Take Profit) */}
-          <div className="p-2 sm:p-2.5 rounded-xl bg-zinc-950/60 border border-zinc-800/80 focus-within:border-amber-500/60 transition-colors min-w-0">
-            <label htmlFor="max-multiplier-input" className="block text-[11px] sm:text-xs font-semibold text-amber-400 mb-1 truncate">
-              Maximum Martingale
-            </label>
+          <div className={`p-2 sm:p-2.5 rounded-xl bg-zinc-950/60 border border-zinc-800/80 focus-within:border-amber-500/60 transition-colors min-w-0 ${isAutopilot ? 'opacity-55' : ''}`}>
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <label htmlFor="max-multiplier-input" className="block text-[11px] sm:text-xs font-semibold text-amber-400 truncate">
+                Maximum Martingale
+              </label>
+              {isAutopilot && (
+                <span className="text-[9px] font-mono font-bold px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  AUTO
+                </span>
+              )}
+            </div>
             <div className="relative">
               <input
                 id="max-multiplier-input"
@@ -344,36 +616,44 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
                 min="1"
                 max="50"
                 step="1"
+                disabled={isAutopilot}
                 value={params.maxMultiplier}
                 onChange={(e) => onUpdateParams({ maxMultiplier: Math.max(1, parseInt(e.target.value, 10) || 1) })}
-                className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-xs font-mono text-white focus:outline-none focus:ring-1 focus:ring-amber-500"
+                className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1 text-xs font-mono text-white focus:outline-none focus:ring-1 focus:ring-amber-500 disabled:cursor-not-allowed disabled:text-zinc-500"
                 placeholder="5"
               />
             </div>
           </div>
 
           {/* 6. Auto Martingale (Row 3, Right - opposite Maximum Martingale) */}
-          <div className="p-2 sm:p-2.5 rounded-xl bg-zinc-950/60 border border-zinc-800/80 flex flex-col justify-between transition-colors min-w-0">
+          <div className={`p-2 sm:p-2.5 rounded-xl bg-zinc-950/60 border border-zinc-800/80 flex flex-col justify-between transition-colors min-w-0 ${isAutopilot ? 'opacity-55' : ''}`}>
             <div className="flex items-center justify-between gap-1 mb-1">
               <span className="text-[11px] sm:text-xs font-semibold text-zinc-300 truncate">
                 Auto Martingale
               </span>
-              <span className={`text-[10px] font-mono font-bold ${params.autoMartingaleEnabled ? 'text-emerald-400' : 'text-zinc-500'}`}>
-                {params.autoMartingaleEnabled ? 'ON' : 'OFF'}
-              </span>
+              {isAutopilot ? (
+                <span className="text-[9px] font-mono font-bold px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  AUTO
+                </span>
+              ) : (
+                <span className={`text-[10px] font-mono font-bold ${params.autoMartingaleEnabled ? 'text-emerald-400' : 'text-zinc-500'}`}>
+                  {params.autoMartingaleEnabled ? 'ON' : 'OFF'}
+                </span>
+              )}
             </div>
             <div className="flex items-center justify-between pt-0.5">
               <span className="text-[10px] text-zinc-500 truncate">
-                {params.autoMartingaleEnabled ? 'Auto ON' : 'Auto OFF'}
+                {isAutopilot ? 'Managed' : params.autoMartingaleEnabled ? 'Auto ON' : 'Auto OFF'}
               </span>
               <button
                 id="toggle-auto-martingale-btn"
                 type="button"
                 role="switch"
+                disabled={isAutopilot}
                 aria-checked={Boolean(params.autoMartingaleEnabled)}
                 onClick={() => onUpdateParams({ autoMartingaleEnabled: !params.autoMartingaleEnabled })}
-                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                  params.autoMartingaleEnabled ? 'bg-emerald-500' : 'bg-zinc-700 hover:bg-zinc-600'
+                className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:cursor-not-allowed ${
+                  isAutopilot ? 'bg-zinc-700' : params.autoMartingaleEnabled ? 'bg-emerald-500 cursor-pointer' : 'bg-zinc-700 hover:bg-zinc-600 cursor-pointer'
                 }`}
               >
                 <span
@@ -386,24 +666,31 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
           </div>
 
           {/* 7. Post Martingale (Pause) */}
-          <div className="p-2 sm:p-2.5 rounded-xl bg-zinc-950/60 border border-zinc-800/80 flex flex-col justify-between transition-colors min-w-0">
+          <div className={`p-2 sm:p-2.5 rounded-xl bg-zinc-950/60 border border-zinc-800/80 flex flex-col justify-between transition-colors min-w-0 ${isAutopilot ? 'opacity-55' : ''}`}>
             <div className="flex items-center justify-between gap-1 mb-1">
               <span className="text-[11px] sm:text-xs font-semibold text-zinc-300 truncate" title="Post-Martingale: Pause after chosen consecutive losses">
                 Post Martingale
               </span>
-              <span className={`text-[10px] font-mono font-bold ${params.pauseTradeEnabled !== false ? 'text-purple-400' : 'text-zinc-500'}`}>
-                {params.pauseTradeEnabled !== false ? 'ON' : 'OFF'}
-              </span>
+              {isAutopilot ? (
+                <span className="text-[9px] font-mono font-bold px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  AUTO
+                </span>
+              ) : (
+                <span className={`text-[10px] font-mono font-bold ${params.pauseTradeEnabled !== false ? 'text-purple-400' : 'text-zinc-500'}`}>
+                  {params.pauseTradeEnabled !== false ? 'ON' : 'OFF'}
+                </span>
+              )}
             </div>
             <div className="flex items-center justify-between pt-0.5">
               <button
                 id="toggle-post-trade-btn"
                 type="button"
                 role="switch"
+                disabled={isAutopilot}
                 aria-checked={params.pauseTradeEnabled !== false}
                 onClick={() => onUpdateParams({ pauseTradeEnabled: params.pauseTradeEnabled === false ? true : false })}
-                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                  params.pauseTradeEnabled !== false ? 'bg-purple-600' : 'bg-zinc-700 hover:bg-zinc-600'
+                className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:cursor-not-allowed ${
+                  isAutopilot ? 'bg-zinc-700' : params.pauseTradeEnabled !== false ? 'bg-purple-600 cursor-pointer' : 'bg-zinc-700 hover:bg-zinc-600 cursor-pointer'
                 }`}
               >
                 <span
@@ -422,9 +709,10 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
                 </label>
                 <select
                   id="post-martingale-dropdown"
+                  disabled={isAutopilot}
                   value={params.pauseLossThreshold ?? 2}
                   onChange={(e) => onUpdateParams({ pauseLossThreshold: parseInt(e.target.value, 10) || 2 })}
-                  className="bg-zinc-900 border border-zinc-700 rounded px-1.5 py-0.5 text-[10px] font-mono font-bold text-white focus:outline-none focus:ring-1 focus:ring-purple-500 cursor-pointer"
+                  className="bg-zinc-900 border border-zinc-700 rounded px-1.5 py-0.5 text-[10px] font-mono font-bold text-white focus:outline-none focus:ring-1 focus:ring-purple-500 cursor-pointer disabled:cursor-not-allowed disabled:text-zinc-500"
                 >
                   {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20].map((num) => (
                     <option key={num} value={num}>
@@ -444,6 +732,7 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
             virtualHookLossCount={virtualHookLossCount}
             realConsecutiveLosses={realConsecutiveLosses}
             currency={currency}
+            disabled={isAutopilot}
           />
 
           {/* 9. Virtual Shift (Row 5, Full Width inside Trade Parameters) */}
@@ -454,7 +743,9 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
               <div
                 id="virtual-shift-card"
                 className={`col-span-2 p-2.5 sm:p-3 rounded-xl border transition-colors min-w-0 ${
-                  shiftEnabled && isInVirtualShift
+                  isAutopilot
+                    ? 'bg-zinc-950/40 border-zinc-800/60 opacity-55'
+                    : shiftEnabled && isInVirtualShift
                     ? 'bg-purple-950/30 border-purple-500/50'
                     : 'bg-zinc-950/60 border-zinc-800/80 focus-within:border-purple-500/60'
                 }`}
@@ -464,10 +755,16 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
                     <span className="text-[11px] sm:text-xs font-semibold text-zinc-200">
                       Virtual Shift
                     </span>
-                    <span className={`text-[10px] font-mono font-bold ${shiftEnabled ? 'text-purple-400' : 'text-zinc-500'}`}>
-                      {shiftEnabled ? 'ON' : 'OFF'}
-                    </span>
-                    {shiftEnabled && (
+                    {isAutopilot ? (
+                      <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                        AUTO
+                      </span>
+                    ) : (
+                      <span className={`text-[10px] font-mono font-bold ${shiftEnabled ? 'text-purple-400' : 'text-zinc-500'}`}>
+                        {shiftEnabled ? 'ON' : 'OFF'}
+                      </span>
+                    )}
+                    {!isAutopilot && shiftEnabled && (
                       isInVirtualShift ? (
                         <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/40 animate-pulse">
                           Virtual Active ({virtualShiftLossCount} V-Loss{virtualShiftLossCount === 1 ? '' : 'es'} → Wait 1 Win)
@@ -484,10 +781,11 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
                     id="toggle-virtual-shift-btn"
                     type="button"
                     role="switch"
+                    disabled={isAutopilot}
                     aria-checked={shiftEnabled}
                     onClick={() => onUpdateParams({ virtualShiftEnabled: !shiftEnabled })}
-                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                      shiftEnabled ? 'bg-purple-600' : 'bg-zinc-700 hover:bg-zinc-600'
+                    className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:cursor-not-allowed ${
+                      isAutopilot ? 'bg-zinc-700' : shiftEnabled ? 'bg-purple-600 cursor-pointer' : 'bg-zinc-700 hover:bg-zinc-600 cursor-pointer'
                     }`}
                   >
                     <span
@@ -498,7 +796,7 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
                   </button>
                 </div>
 
-                {shiftEnabled && (
+                {!isAutopilot && shiftEnabled && (
                   <div className="mt-2 pt-2 border-t border-zinc-800/80 flex flex-wrap items-center justify-between gap-2">
                     <label htmlFor="virtual-shift-threshold-input" className="text-[10px] sm:text-[11px] text-zinc-400">
                       Consecutive Real Losses to Shift to Virtual (resumes Real on 1 Virtual Win):
@@ -509,12 +807,13 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
                       min="1"
                       max="50"
                       step="1"
+                      disabled={isAutopilot}
                       value={shiftThreshold}
                       onChange={(e) => {
                         const safeVal = Math.max(1, Math.min(50, Math.floor(Number(e.target.value)) || 1));
                         onUpdateParams({ virtualShiftThreshold: safeVal });
                       }}
-                      className="w-16 sm:w-20 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs font-mono font-bold text-center text-white focus:outline-none focus:ring-1 focus:ring-purple-500"
+                      className="w-16 sm:w-20 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs font-mono font-bold text-center text-white focus:outline-none focus:ring-1 focus:ring-purple-500 disabled:cursor-not-allowed"
                       placeholder="3"
                     />
                   </div>
@@ -605,6 +904,7 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
           currency={currency}
           isInModeShiftVirtual={isInModeShiftVirtual}
           modeShiftVirtualLosses={modeShiftVirtualLosses}
+          disabled={isAutopilot}
         />
 
         {/* Virtual Switch and Virtual Count (Side-by-side: Virtual Switch left, Virtual Count opposite) */}
@@ -616,12 +916,14 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
             stageProfit={virtualSwitchStageProfit}
             isInVirtualSwitch={isInVirtualSwitch}
             realConsecutiveLosses={realConsecutiveLosses}
+            disabled={isAutopilot}
           />
           <VirtualCountSection
             params={params}
             onUpdateParams={onUpdateParams}
             isInVirtualCount={isInVirtualCount}
             virtualCountLosses={virtualCountLosses}
+            disabled={isAutopilot}
           />
         </div>
 
@@ -649,10 +951,60 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
           marketMartingaleStates={marketMartingaleStates}
           onResetAllMarketMartingales={onResetAllMarketMartingales}
           baseStake={params.stake}
+          autopilotEnabled={isAutopilot}
         />
 
-        {/* Martingale Step Status & Actions */}
+        {/* Martingale / Autopilot Status & Actions */}
         <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800/90 flex flex-wrap items-center justify-between gap-3">
+          {isAutopilot ? (
+            <div className="flex items-center gap-2 text-xs flex-wrap">
+              <span className="text-zinc-400">Mode:</span>
+              <span
+                className={`font-mono font-bold px-2 py-0.5 rounded border ${
+                  autopilotPlan && !autopilotPlan.isValidRiskBudget
+                    ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                    : autopilotIsVirtual
+                    ? 'bg-purple-500/20 text-purple-300 border-purple-500/50 animate-pulse'
+                    : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                }`}
+              >
+                Autopilot ({autopilotPlan?.phaseLabel || 'Ready'})
+              </span>
+
+              {autopilotIsVirtual ? (
+                <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/40">
+                  Virtual Probe: {autopilotVirtualWinCount}/{autopilotPlan?.requiredVirtualWins ?? 1}W · {autopilotVirtualLossCount}L
+                </span>
+              ) : (
+                <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-300 border border-zinc-800">
+                  Streak: {autopilotRealLossStreak}/{autopilotPlan?.streakBreakThreshold ?? 2}L
+                </span>
+              )}
+
+              {autopilotAccumulatedLoss > 0 && (
+                <>
+                  <span className="text-zinc-400 ml-1">Recovery Loss:</span>
+                  <span className="font-mono font-bold text-rose-400 bg-rose-500/10 px-1.5 py-0.5 rounded border border-rose-500/20">
+                    ${autopilotAccumulatedLoss.toFixed(2)}
+                  </span>
+                </>
+              )}
+
+              {autopilotPlan && (
+                <>
+                  <span className="text-zinc-400 ml-1">Budget Left:</span>
+                  <span className="font-mono font-bold text-emerald-300 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
+                    ${autopilotPlan.remainingBudget.toFixed(2)}
+                  </span>
+                </>
+              )}
+
+              <span className="text-zinc-400 ml-1">Next Smart Stake:</span>
+              <span className="font-mono font-bold text-white text-xs bg-zinc-900 px-2 py-0.5 rounded border border-zinc-700">
+                {autopilotIsVirtual ? '$0.00 (Virtual)' : `$${currentCalculatedStake.toFixed(2)}`}
+              </span>
+            </div>
+          ) : (
           <div className="flex items-center gap-2 text-xs flex-wrap">
             <span className="text-zinc-400">Mode:</span>
             {isInVirtualCount ? (
@@ -766,6 +1118,7 @@ export const TradingSection: React.FC<TradingSectionProps> = ({
               ${currentCalculatedStake.toFixed(2)}
             </span>
           </div>
+          )}
 
           <button
             id="reset-martingale-btn"

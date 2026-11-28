@@ -29,6 +29,7 @@ interface MultiMarketSectionProps {
   marketMartingaleStates?: Record<string, MarketMartingaleState>;
   onResetAllMarketMartingales?: () => void;
   baseStake?: number;
+  autopilotEnabled?: boolean;
 }
 
 export const MultiMarketSection: React.FC<MultiMarketSectionProps> = ({
@@ -56,6 +57,7 @@ export const MultiMarketSection: React.FC<MultiMarketSectionProps> = ({
   marketMartingaleStates = {},
   onResetAllMarketMartingales,
   baseStake = 1.0,
+  autopilotEnabled = false,
 }) => {
   // Always load minimized state from autoRecoveryStorage so it survives auto-refresh
   const [internalMaximized, setInternalMaximized] = useState<boolean>(() => {
@@ -190,7 +192,7 @@ export const MultiMarketSection: React.FC<MultiMarketSectionProps> = ({
       ) : (
         <div className="mt-4 space-y-3.5">
           {/* Individual Multi-Market Feature Card */}
-          <div className="p-3 sm:p-3.5 rounded-xl bg-gradient-to-r from-indigo-950/40 via-purple-950/25 to-zinc-950/60 border border-indigo-500/40 shadow-sm flex flex-col gap-2.5">
+          <div className={`p-3 sm:p-3.5 rounded-xl bg-gradient-to-r from-indigo-950/40 via-purple-950/25 to-zinc-950/60 border border-indigo-500/40 shadow-sm flex flex-col gap-2.5 ${autopilotEnabled ? 'opacity-45 pointer-events-none select-none' : ''}`}>
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-lg bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 shrink-0">
@@ -202,11 +204,13 @@ export const MultiMarketSection: React.FC<MultiMarketSectionProps> = ({
                       Individual Multi-Market
                     </span>
                     <span className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded border ${
-                      individualMultiMarketEnabled
+                      autopilotEnabled
+                        ? 'bg-zinc-800 text-zinc-400 border-zinc-700'
+                        : individualMultiMarketEnabled
                         ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
                         : 'bg-zinc-800 text-zinc-400 border-zinc-700'
                     }`}>
-                      {individualMultiMarketEnabled ? 'Independent Martingale' : 'Shared Global Martingale'}
+                      {autopilotEnabled ? 'Managed by Autopilot' : individualMultiMarketEnabled ? 'Independent Martingale' : 'Shared Global Martingale'}
                     </span>
                   </div>
                   <p className="text-[11px] text-zinc-400 mt-0.5">
@@ -217,22 +221,25 @@ export const MultiMarketSection: React.FC<MultiMarketSectionProps> = ({
 
               {/* Toggle Switch */}
               <div className="flex items-center gap-2 shrink-0 ml-auto">
-                <span className={`text-xs font-mono font-bold ${individualMultiMarketEnabled ? 'text-indigo-400' : 'text-zinc-500'}`}>
-                  {individualMultiMarketEnabled ? 'ON' : 'OFF'}
+                <span className={`text-xs font-mono font-bold ${individualMultiMarketEnabled && !autopilotEnabled ? 'text-indigo-400' : 'text-zinc-500'}`}>
+                  {autopilotEnabled ? 'AUTO' : individualMultiMarketEnabled ? 'ON' : 'OFF'}
                 </span>
                 <button
                   id="toggle-individual-multi-market-btn"
                   type="button"
+                  disabled={autopilotEnabled}
                   role="switch"
-                  aria-checked={individualMultiMarketEnabled}
-                  onClick={() => onToggleIndividualMultiMarket(!individualMultiMarketEnabled)}
-                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                    individualMultiMarketEnabled ? 'bg-indigo-600' : 'bg-zinc-700 hover:bg-zinc-600'
+                  aria-checked={individualMultiMarketEnabled && !autopilotEnabled}
+                  onClick={() => {
+                    if (!autopilotEnabled) onToggleIndividualMultiMarket(!individualMultiMarketEnabled);
+                  }}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:cursor-not-allowed ${
+                    individualMultiMarketEnabled && !autopilotEnabled ? 'bg-indigo-600' : 'bg-zinc-700 hover:bg-zinc-600'
                   }`}
                 >
                   <span
                     className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                      individualMultiMarketEnabled ? 'translate-x-4' : 'translate-x-0'
+                      individualMultiMarketEnabled && !autopilotEnabled ? 'translate-x-4' : 'translate-x-0'
                     }`}
                   />
                 </button>

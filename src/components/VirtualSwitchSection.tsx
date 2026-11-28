@@ -10,6 +10,7 @@ interface VirtualSwitchSectionProps {
   stageProfit?: number;
   isInVirtualSwitch?: boolean;
   realConsecutiveLosses?: number;
+  disabled?: boolean;
 }
 
 export const VirtualSwitchSection: React.FC<VirtualSwitchSectionProps> = ({
@@ -19,6 +20,7 @@ export const VirtualSwitchSection: React.FC<VirtualSwitchSectionProps> = ({
   stageProfit = 0,
   isInVirtualSwitch = false,
   realConsecutiveLosses = 0,
+  disabled = false,
 }) => {
   const isEnabled = Boolean(params.virtualSwitchEnabled);
   const selectedBoxes: number[] = Array.isArray(params.virtualSwitchBoxes) && params.virtualSwitchBoxes.length > 0
@@ -39,10 +41,12 @@ export const VirtualSwitchSection: React.FC<VirtualSwitchSectionProps> = ({
   };
 
   const handleToggle = () => {
+    if (disabled) return;
     onUpdateParams({ virtualSwitchEnabled: !isEnabled });
   };
 
   const handleToggleBox = (boxNum: number) => {
+    if (disabled) return;
     let nextBoxes: number[];
     if (selectedBoxes.includes(boxNum)) {
       // If only 1 box left, do not allow unchecking all
@@ -55,6 +59,7 @@ export const VirtualSwitchSection: React.FC<VirtualSwitchSectionProps> = ({
   };
 
   const handleTakeProfitChange = (val: number) => {
+    if (disabled) return;
     const safeVal = Math.max(0.1, Number(val) || 0.1);
     onUpdateParams({ virtualSwitchTakeProfit: safeVal });
   };
@@ -63,7 +68,9 @@ export const VirtualSwitchSection: React.FC<VirtualSwitchSectionProps> = ({
     <div
       id="virtual-switch-card"
       className={`rounded-xl border transition-all p-2.5 sm:p-3 space-y-2.5 min-w-0 ${
-        isEnabled
+        disabled
+          ? 'bg-zinc-950/40 border-zinc-800/60 opacity-45 pointer-events-none select-none'
+          : isEnabled
           ? 'bg-zinc-950/70 border-emerald-500/40 shadow-sm shadow-emerald-950/20'
           : 'bg-zinc-950/50 border-zinc-800/80'
       }`}
@@ -117,22 +124,23 @@ export const VirtualSwitchSection: React.FC<VirtualSwitchSectionProps> = ({
           </button>
 
           <div className="flex items-center gap-1 pl-1 border-l border-zinc-800/80">
-            <span className={`text-[10px] font-mono font-bold ${isEnabled ? 'text-emerald-400' : 'text-zinc-500'}`}>
-              {isEnabled ? 'ON' : 'OFF'}
+            <span className={`text-[10px] font-mono font-bold ${isEnabled && !disabled ? 'text-emerald-400' : 'text-zinc-500'}`}>
+              {disabled ? 'AUTO' : isEnabled ? 'ON' : 'OFF'}
             </span>
             <button
               id="toggle-virtual-switch-btn"
               type="button"
+              disabled={disabled}
               role="switch"
-              aria-checked={isEnabled}
+              aria-checked={isEnabled && !disabled}
               onClick={handleToggle}
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                isEnabled ? 'bg-emerald-600' : 'bg-zinc-700 hover:bg-zinc-600'
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:cursor-not-allowed ${
+                isEnabled && !disabled ? 'bg-emerald-600' : 'bg-zinc-700 hover:bg-zinc-600'
               }`}
             >
               <span
                 className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                  isEnabled ? 'translate-x-4' : 'translate-x-0'
+                  isEnabled && !disabled ? 'translate-x-4' : 'translate-x-0'
                 }`}
               />
             </button>

@@ -8,6 +8,7 @@ interface VirtualCountSectionProps {
   onUpdateParams: (newParams: Partial<TradeParameters>) => void;
   isInVirtualCount?: boolean;
   virtualCountLosses?: number;
+  disabled?: boolean;
 }
 
 export const VirtualCountSection: React.FC<VirtualCountSectionProps> = ({
@@ -15,6 +16,7 @@ export const VirtualCountSection: React.FC<VirtualCountSectionProps> = ({
   onUpdateParams,
   isInVirtualCount = false,
   virtualCountLosses = 0,
+  disabled = false,
 }) => {
   const isEnabled = Boolean(params.virtualCountEnabled);
   const threshold = Math.max(1, params.virtualCountThreshold ?? 3);
@@ -32,10 +34,12 @@ export const VirtualCountSection: React.FC<VirtualCountSectionProps> = ({
   };
 
   const handleToggle = () => {
+    if (disabled) return;
     onUpdateParams({ virtualCountEnabled: !isEnabled });
   };
 
   const handleThresholdChange = (val: number) => {
+    if (disabled) return;
     const safeVal = Math.max(1, Math.min(50, Math.floor(val) || 1));
     onUpdateParams({ virtualCountThreshold: safeVal });
   };
@@ -44,7 +48,9 @@ export const VirtualCountSection: React.FC<VirtualCountSectionProps> = ({
     <div
       id="virtual-count-card"
       className={`rounded-xl border transition-all p-2.5 sm:p-3 space-y-2.5 min-w-0 ${
-        isEnabled
+        disabled
+          ? 'bg-zinc-950/40 border-zinc-800/60 opacity-45 pointer-events-none select-none'
+          : isEnabled
           ? 'bg-zinc-950/70 border-purple-500/40 shadow-sm shadow-purple-950/20'
           : 'bg-zinc-950/50 border-zinc-800/80'
       }`}
@@ -106,22 +112,23 @@ export const VirtualCountSection: React.FC<VirtualCountSectionProps> = ({
           </button>
 
           <div className="flex items-center gap-1 pl-1 border-l border-zinc-800/80">
-            <span className={`text-[10px] font-mono font-bold ${isEnabled ? 'text-purple-400' : 'text-zinc-500'}`}>
-              {isEnabled ? 'ON' : 'OFF'}
+            <span className={`text-[10px] font-mono font-bold ${isEnabled && !disabled ? 'text-purple-400' : 'text-zinc-500'}`}>
+              {disabled ? 'AUTO' : isEnabled ? 'ON' : 'OFF'}
             </span>
             <button
               id="toggle-virtual-count-btn"
               type="button"
+              disabled={disabled}
               role="switch"
-              aria-checked={isEnabled}
+              aria-checked={isEnabled && !disabled}
               onClick={handleToggle}
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                isEnabled ? 'bg-purple-600' : 'bg-zinc-700 hover:bg-zinc-600'
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:cursor-not-allowed ${
+                isEnabled && !disabled ? 'bg-purple-600' : 'bg-zinc-700 hover:bg-zinc-600'
               }`}
             >
               <span
                 className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                  isEnabled ? 'translate-x-4' : 'translate-x-0'
+                  isEnabled && !disabled ? 'translate-x-4' : 'translate-x-0'
                 }`}
               />
             </button>

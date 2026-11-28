@@ -136,6 +136,12 @@ export interface PersistedMartingaleState {
   virtualCountLosses?: number;
   isInModeShiftVirtual?: boolean;
   modeShiftVirtualLosses?: number;
+  autopilotAccumulatedLoss?: number;
+  autopilotRealLossStreak?: number;
+  autopilotVirtualLossCount?: number;
+  autopilotVirtualWinCount?: number;
+  autopilotIsVirtual?: boolean;
+  autopilotSessionPnl?: number;
 }
 
 export interface PersistedSession {
@@ -237,6 +243,8 @@ export const autoRecoveryStorage = {
           pauseLossThreshold: parsed.pauseLossThreshold ?? 2,
           individualMultiMarketEnabled: parsed.individualMultiMarketEnabled ?? false,
           maxConcurrentTrades: parsed.maxConcurrentTrades ? Math.max(1, Math.min(10, Number(parsed.maxConcurrentTrades))) : 1,
+          autopilotEnabled: parsed.autopilotEnabled ?? false,
+          autopilotRiskAmount: typeof parsed.autopilotRiskAmount === 'number' && !isNaN(parsed.autopilotRiskAmount) ? parsed.autopilotRiskAmount : 50,
         } as TradeParameters;
       }
       return null;
@@ -694,6 +702,12 @@ export const autoRecoveryStorage = {
     isInVirtualShift?: boolean;
     virtualShiftRealLosses?: number;
     virtualShiftLossCount?: number;
+    autopilotAccumulatedLoss?: number;
+    autopilotRealLossStreak?: number;
+    autopilotVirtualLossCount?: number;
+    autopilotVirtualWinCount?: number;
+    autopilotIsVirtual?: boolean;
+    autopilotSessionPnl?: number;
     trades: TradeRecord[];
     activeTrade?: TradeRecord | null;
     activeTrades?: TradeRecord[];
@@ -722,6 +736,12 @@ export const autoRecoveryStorage = {
       ...(typeof snapshot.isInVirtualShift === 'boolean' ? { isInVirtualShift: snapshot.isInVirtualShift } : {}),
       ...(typeof snapshot.virtualShiftRealLosses === 'number' ? { virtualShiftRealLosses: snapshot.virtualShiftRealLosses } : {}),
       ...(typeof snapshot.virtualShiftLossCount === 'number' ? { virtualShiftLossCount: snapshot.virtualShiftLossCount } : {}),
+      ...(typeof snapshot.autopilotAccumulatedLoss === 'number' ? { autopilotAccumulatedLoss: snapshot.autopilotAccumulatedLoss } : {}),
+      ...(typeof snapshot.autopilotRealLossStreak === 'number' ? { autopilotRealLossStreak: snapshot.autopilotRealLossStreak } : {}),
+      ...(typeof snapshot.autopilotVirtualLossCount === 'number' ? { autopilotVirtualLossCount: snapshot.autopilotVirtualLossCount } : {}),
+      ...(typeof snapshot.autopilotVirtualWinCount === 'number' ? { autopilotVirtualWinCount: snapshot.autopilotVirtualWinCount } : {}),
+      ...(typeof snapshot.autopilotIsVirtual === 'boolean' ? { autopilotIsVirtual: snapshot.autopilotIsVirtual } : {}),
+      ...(typeof snapshot.autopilotSessionPnl === 'number' ? { autopilotSessionPnl: snapshot.autopilotSessionPnl } : {}),
     });
     this.saveTradeRecords(snapshot.trades);
     this.saveActiveTrade(snapshot.activeTrade ?? null);
