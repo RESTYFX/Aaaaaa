@@ -6,7 +6,7 @@ export const TRADING_STRATEGIES: TradingStrategy[] = [
     name: 'SMC Break of Structure & CHoCH (1-Min)',
     category: 'Trend',
     badge: 'LuxAlgo SMC',
-    description: 'Waits for a Break of Structure (BOS continuation) or Change of Character (CHoCH reversal), waits for the breaking candle to close, executes entry immediately on candle close, and settles at 59 seconds. On a loss, applies Martingale and immediately opens the next trade at 59 seconds; on a win, settles and waits for the next valid signal.',
+    description: 'Detects a Break of Structure (BOS continuation) or Change of Character (CHoCH reversal), waits for candle time 59s to execute entry, and settles at 59s. On a loss, applies Martingale and immediately opens the next trade at 59s; on a win, settles at 59s and waits for the next valid signal.',
     defaultContractType: 'CALL',
     recommendedDuration: 1,
     recommendedMultiplier: 2.0,

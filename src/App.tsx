@@ -1833,28 +1833,22 @@ export default function App() {
   // Compute exact Unix second when a running trade must settle:
   // Uses the user-selected Trade Expiry in minutes (N min -> settles at (N-1)m 59s):
   // - 1 min -> 59s, 2 min -> 1m 59s (119s), 3 min -> 2m 59s (179s), etc.
-  // Under Continuous Trade:
-  // - Strictly settles at candle timer :59s regardless of entry second:
+  // Under Continuous Trade & SMC Break of Structure / CHoCH:
+  // - Strictly executes and settles at candle timer :59s:
   //   - Entered at :58s or :59s -> settles at candleEpoch + (expiryMin + 1) * 60 - 1 (next candle's :59s)
   //   - Entered at :00s..:57s (any earlier second) -> settles at candleEpoch + expiryMin * 60 - 1 (:59s of current candle)
-  // Under SMC Break of Structure / CHoCH:
-  // - Entry right after candle close (secInCandle <= 25): settles at candleEpoch + expiryMin * 60 - 1
-  // - Entry / re-entry at :59s (secInCandle >= 55): settles at candleEpoch + (expiryMin + 1) * 60 - 1
   const getTradeTargetSettleSec = useCallback((t: TradeRecord): number => {
     const pMs = t.purchaseTime && t.purchaseTime > 0 ? t.purchaseTime : Date.now();
     const pSec = Math.floor(pMs / 1000);
     const expiryMin = Math.max(1, Math.round(t.durationMinutes ?? paramsRef.current.duration ?? 1));
-    if (selectedStrategyRef.current.id === 'continuous_trade') {
+    if (
+      selectedStrategyRef.current.id === 'continuous_trade' ||
+      selectedStrategyRef.current.id === 'smc_structure_confluence'
+    ) {
       const secInCandle = pSec % 60;
       const candleEpoch = pSec - secInCandle;
       if (secInCandle >= 58) return candleEpoch + (expiryMin + 1) * 60 - 1;
       return candleEpoch + expiryMin * 60 - 1;
-    }
-    if (selectedStrategyRef.current.id === 'smc_structure_confluence') {
-      const secInCandle = pSec % 60;
-      const candleEpoch = pSec - secInCandle;
-      if (secInCandle >= 55) return candleEpoch + (expiryMin + 1) * 60 - 1;
-      if (secInCandle <= 25) return candleEpoch + expiryMin * 60 - 1;
     }
     return pSec + expiryMin * 60 - 1;
   }, []);
@@ -1868,6 +1862,7 @@ export default function App() {
       overrideSymbol?: string,
       overrideSymbolName?: string
     ) => {
+      const initiatedAtMs = Date.now();
       if (isAutoTradingRef.current && checkTakeProfitAndStopLoss(tradeRecordsRef.current)) {
         return;
       }
@@ -1891,6 +1886,8 @@ export default function App() {
       // Every trade MUST be settled before any new trade is executed on that market (or globally).
       // There must never be any vacancies of running trades accumulating in history.
       const isContinuous = selectedStrategyRef.current.id === 'continuous_trade';
+      const isCandle59sStrategy =
+        isContinuous || selectedStrategyRef.current.id === 'smc_structure_confluence';
       const nowSecGuard = Math.floor(Date.now() / 1000);
 
       // 1. Check if targetSymbol has an existing open trade:
@@ -1902,7 +1899,7 @@ export default function App() {
         if (nowSecGuard >= getTradeTargetSettleSec(existingOpenForTarget)) {
           // Reached candle :59s settlement target: settle before next trade is placed!
           settleOpenTrade(existingOpenForTarget);
-          if (!isContinuous && isAwaitingBrokerSettlement(targetSymbol)) {
+          if (!isCandle59sStrategy && isAwaitingBrokerSettlement(targetSymbol)) {
             return;
           }
         } else {
@@ -1915,7 +1912,7 @@ export default function App() {
         return;
       }
 
-      if (!isContinuous && isAwaitingBrokerSettlement(isIndiv ? targetSymbol : undefined)) {
+      if (!isCandle59sStrategy && isAwaitingBrokerSettlement(isIndiv ? targetSymbol : undefined)) {
         return;
       }
 
@@ -1955,7 +1952,7 @@ export default function App() {
         if (anyOpenTrade && anyOpenTrade.status === 'open') {
           if (nowSecGuard >= getTradeTargetSettleSec(anyOpenTrade)) {
             settleOpenTrade(anyOpenTrade);
-            if (!isContinuous && isAwaitingBrokerSettlement(anyOpenTrade.symbol || targetSymbol)) {
+            if (!isCandle59sStrategy && isAwaitingBrokerSettlement(anyOpenTrade.symbol || targetSymbol)) {
               return;
             }
           } else {
@@ -2387,10 +2384,11 @@ export default function App() {
         const serverPurchaseMs = buyData.purchase_time && !isNaN(Number(buyData.purchase_time))
           ? Number(buyData.purchase_time) * 1000
           : 0;
-        const purchaseMs =
+        const rawPurchaseMs =
           serverPurchaseMs > 0 && Math.abs(nowPurchaseMs - serverPurchaseMs) < 15000
             ? serverPurchaseMs
             : nowPurchaseMs;
+        const purchaseMs = Math.max(initiatedAtMs, rawPurchaseMs);
         const openRecord: TradeRecord = {
           id: String(contractId),
           contractId,
@@ -4062,9 +4060,9 @@ export default function App() {
           if (selectedStrategyRef.current.id !== 'continuous_trade') {
             lastExecutedCandleEpochRef.current = secondInCandle > 5 ? effectiveSettleEpoch : effectiveSettleEpoch - 60;
             marketLastExecutedCandleEpochRef.current[tradeSymbolV] = secondInCandle > 5 ? effectiveSettleEpoch : effectiveSettleEpoch - 60;
-            minNextSignalCandleEpochRef.current = nextFreshEpoch;
-            marketMinNextSignalCandleEpochRef.current[tradeSymbolV] = nextFreshEpoch;
             if (shouldPauseV) {
+              minNextSignalCandleEpochRef.current = nextFreshEpoch;
+              marketMinNextSignalCandleEpochRef.current[tradeSymbolV] = nextFreshEpoch;
               if (latestSmcResultRef.current?.structures) {
                 latestSmcResultRef.current.structures.forEach((s) => {
                   if (s.breakTime < nextFreshEpoch) tradedStructureIdsRef.current.add(s.id);
@@ -4078,33 +4076,36 @@ export default function App() {
                   });
                 }
               });
-            } else if (isShiftActiveAtTrade && !isSwitchActiveAtTrade && !isHookActiveAtTrade && isAutoTradingRef.current && !isPausedAwaitingSignalRef.current) {
-              // Immediately execute next Virtual Shift trade at 59s if Post-Martingale did NOT pause!
-              const tradeDirV = (finishedTrade.contractType === 'PUT' ? 'PUT' : 'CALL') as 'CALL' | 'PUT';
-              pending59sReentryMarketsRef.current.add(tradeSymbolV);
-              setTimeout(() => {
-                pending59sReentryMarketsRef.current.delete(tradeSymbolV);
-                if (!isAutoTradingRef.current || selectedStrategyRef.current.id !== 'smc_structure_confluence' || isPausedAwaitingSignalRef.current) return;
-                if (checkTakeProfitAndStopLoss(tradeRecordsRef.current)) return;
-                if (activeTradeRef.current || activeTradesRef.current.size > 0 || isExecutingTradeRef.current || isTradePendingRef.current) return;
-                marketPendingBreaksRef.current[tradeSymbolV] = null;
-                if (tradeSymbolV === paramsRef.current.symbol) pendingStructureBreakRef.current = null;
-                const curSec = Math.floor(Date.now() / 1000);
-                const symC = tradeSymbolV === paramsRef.current.symbol ? candlesRef.current : marketCandlesRef.current[tradeSymbolV];
-                const curEpoch = symC && symC.length > 0 ? symC[symC.length - 1].epoch : (curSec - (curSec % 60));
-                lastExecutedCandleEpochRef.current = curEpoch;
-                marketLastExecutedCandleEpochRef.current[tradeSymbolV] = curEpoch;
-                const smcNow = tradeSymbolV === paramsRef.current.symbol ? latestSmcResultRef.current : marketSmcRef.current[tradeSymbolV];
-                const trendDir = smcNow?.currentTrend === 'BEARISH' ? 'PUT' : (smcNow?.currentTrend === 'BULLISH' ? 'CALL' : null);
-                const chosenType: 'CALL' | 'PUT' = trendDir || tradeDirV || lastTradeDirectionRef.current || 'CALL';
-                const nextStakeNow = calculateCurrentStake();
-                const mDefV = VOLATILITY_MARKETS.find((m) => m.symbol === tradeSymbolV);
-                const targetDef = mDefV || { name: finishedTrade.symbolName || tradeSymbolV, shortName: tradeSymbolV };
-                setBotStatusMessage(
-                  `[${targetDef.shortName} Virtual Shift 59s Re-Entry]: Virtual loss settled → Opening next virtual trade immediately (${chosenType} @ $${nextStakeNow.toFixed(2)})...`
-                );
-                executeTradeRef.current(chosenType, nextStakeNow, undefined, tradeSymbolV, targetDef.name);
-              }, 0);
+            } else {
+              minNextSignalCandleEpochRef.current = 0;
+              marketMinNextSignalCandleEpochRef.current[tradeSymbolV] = 0;
+              if (secondInCandle >= 58 && isShiftActiveAtTrade && !isSwitchActiveAtTrade && !isHookActiveAtTrade && isAutoTradingRef.current && !isPausedAwaitingSignalRef.current) {
+                // Immediately execute next Virtual Shift trade at 59s if Post-Martingale did NOT pause!
+                const tradeDirV = (finishedTrade.contractType === 'PUT' ? 'PUT' : 'CALL') as 'CALL' | 'PUT';
+                pending59sReentryMarketsRef.current.add(tradeSymbolV);
+                setTimeout(() => {
+                  pending59sReentryMarketsRef.current.delete(tradeSymbolV);
+                  if (!isAutoTradingRef.current || selectedStrategyRef.current.id !== 'smc_structure_confluence' || isPausedAwaitingSignalRef.current) return;
+                  if (checkTakeProfitAndStopLoss(tradeRecordsRef.current)) return;
+                  if (activeTradeRef.current || activeTradesRef.current.size > 0 || isExecutingTradeRef.current || isTradePendingRef.current) return;
+                  marketPendingBreaksRef.current[tradeSymbolV] = null;
+                  if (tradeSymbolV === paramsRef.current.symbol) pendingStructureBreakRef.current = null;
+                  const curSec = Math.floor(Date.now() / 1000);
+                  const wallEpoch = curSec - (curSec % 60);
+                  lastExecutedCandleEpochRef.current = wallEpoch;
+                  marketLastExecutedCandleEpochRef.current[tradeSymbolV] = wallEpoch;
+                  const smcNow = tradeSymbolV === paramsRef.current.symbol ? latestSmcResultRef.current : marketSmcRef.current[tradeSymbolV];
+                  const trendDir = smcNow?.currentTrend === 'BEARISH' ? 'PUT' : (smcNow?.currentTrend === 'BULLISH' ? 'CALL' : null);
+                  const chosenType: 'CALL' | 'PUT' = trendDir || tradeDirV || lastTradeDirectionRef.current || 'CALL';
+                  const nextStakeNow = calculateCurrentStake();
+                  const mDefV = VOLATILITY_MARKETS.find((m) => m.symbol === tradeSymbolV);
+                  const targetDef = mDefV || { name: finishedTrade.symbolName || tradeSymbolV, shortName: tradeSymbolV };
+                  setBotStatusMessage(
+                    `[${targetDef.shortName} Virtual Shift 59s Re-Entry]: Virtual loss settled → Opening next virtual trade immediately (${chosenType} @ $${nextStakeNow.toFixed(2)})...`
+                  );
+                  executeTradeRef.current(chosenType, nextStakeNow, undefined, tradeSymbolV, targetDef.name);
+                }, 0);
+              }
             }
           } else {
             minNextSignalCandleEpochRef.current = shouldPauseV ? nextFreshEpoch : 0;
@@ -5022,26 +5023,18 @@ export default function App() {
           const stoppedIndivByTpSl = !isVirtualRecord(resolvedFinishedTrade) ? checkTakeProfitAndStopLoss(resolvedSnapshot) : false;
           if (!stoppedIndivByTpSl && !isPausedForMarket && isAutoTradingRef.current && selectedStrategyRef.current.id === 'smc_structure_confluence' && !updatedMState.isPausedAwaitingSignal) {
             const reentryDir = (finishedTrade.contractType === 'PUT' ? 'PUT' : 'CALL') as 'CALL' | 'PUT';
-            if (!isVirtualTrade && isAwaitingBrokerSettlement(tradeSymbol)) {
-              deferredSmcReentryRef.current[tradeSymbol] = {
-                direction: reentryDir,
-                symbolName: mDef?.name || tradeSymbol,
-                createdAt: Date.now(),
-              };
-            } else {
+            if (secondInCandle >= 58) {
               pending59sReentryMarketsRef.current.add(tradeSymbol);
               setTimeout(() => {
                 pending59sReentryMarketsRef.current.delete(tradeSymbol);
                 if (!isAutoTradingRef.current || selectedStrategyRef.current.id !== 'smc_structure_confluence' || marketMartingaleStatesRef.current[tradeSymbol]?.isPausedAwaitingSignal) return;
-                if (isAwaitingBrokerSettlement(tradeSymbol)) return;
                 if (checkTakeProfitAndStopLoss(tradeRecordsRef.current)) return;
                 if (activeTradesRef.current.has(tradeSymbol) || executingMarketsRef.current.has(tradeSymbol)) return;
                 marketPendingBreaksRef.current[tradeSymbol] = null;
                 if (tradeSymbol === paramsRef.current.symbol) pendingStructureBreakRef.current = null;
                 const curSec = Math.floor(Date.now() / 1000);
-                const symC = tradeSymbol === paramsRef.current.symbol ? candlesRef.current : marketCandlesRef.current[tradeSymbol];
-                const curEpoch = symC && symC.length > 0 ? symC[symC.length - 1].epoch : (curSec - (curSec % 60));
-                marketLastExecutedCandleEpochRef.current[tradeSymbol] = curEpoch;
+                const wallEpoch = curSec - (curSec % 60);
+                marketLastExecutedCandleEpochRef.current[tradeSymbol] = wallEpoch;
                 const smcNow = tradeSymbol === paramsRef.current.symbol ? latestSmcResultRef.current : marketSmcRef.current[tradeSymbol];
                 const trendDir = smcNow?.currentTrend === 'BEARISH' ? 'PUT' : (smcNow?.currentTrend === 'BULLISH' ? 'CALL' : null);
                 const chosenType: 'CALL' | 'PUT' = trendDir || reentryDir || lastTradeDirectionRef.current || 'CALL';
@@ -5681,27 +5674,20 @@ export default function App() {
           if (!stoppedInInterByTpSl && isAutoTradingRef.current && selectedStrategyRef.current.id === 'smc_structure_confluence' && !isPausedAwaitingSignalRef.current) {
             const reentrySym = finishedTrade.symbol || p.symbol;
             const reentryDir = tradeDirInInter;
-            if (!isTradeRecordVirtual(finishedTrade) && isAwaitingBrokerSettlement(reentrySym)) {
-              deferredSmcReentryRef.current[reentrySym] = {
-                direction: reentryDir,
-                symbolName: finishedTrade.symbolName || reentrySym,
-                createdAt: Date.now(),
-              };
-            } else {
+            const curSecInCandleInter = Math.floor(Date.now() / 1000) % 60;
+            if (curSecInCandleInter >= 58) {
               pending59sReentryMarketsRef.current.add(reentrySym);
               setTimeout(() => {
                 pending59sReentryMarketsRef.current.delete(reentrySym);
                 if (!isAutoTradingRef.current || selectedStrategyRef.current.id !== 'smc_structure_confluence' || isPausedAwaitingSignalRef.current) return;
-                if (isAwaitingBrokerSettlement(reentrySym)) return;
                 if (checkTakeProfitAndStopLoss(tradeRecordsRef.current)) return;
                 if (activeTradeRef.current || activeTradesRef.current.size > 0 || isExecutingTradeRef.current || isTradePendingRef.current) return;
                 marketPendingBreaksRef.current[reentrySym] = null;
                 if (reentrySym === paramsRef.current.symbol) pendingStructureBreakRef.current = null;
                 const curSec = Math.floor(Date.now() / 1000);
-                const symC = reentrySym === paramsRef.current.symbol ? candlesRef.current : marketCandlesRef.current[reentrySym];
-                const curEpoch = symC && symC.length > 0 ? symC[symC.length - 1].epoch : (curSec - (curSec % 60));
-                lastExecutedCandleEpochRef.current = curEpoch;
-                marketLastExecutedCandleEpochRef.current[reentrySym] = curEpoch;
+                const wallEpoch = curSec - (curSec % 60);
+                lastExecutedCandleEpochRef.current = wallEpoch;
+                marketLastExecutedCandleEpochRef.current[reentrySym] = wallEpoch;
                 const smcNow = reentrySym === paramsRef.current.symbol ? latestSmcResultRef.current : marketSmcRef.current[reentrySym];
                 const trendDir = smcNow?.currentTrend === 'BEARISH' ? 'PUT' : (smcNow?.currentTrend === 'BULLISH' ? 'CALL' : null);
                 const chosenType: 'CALL' | 'PUT' = trendDir || reentryDir || lastTradeDirectionRef.current || 'CALL';
@@ -6068,27 +6054,19 @@ export default function App() {
 
           const stoppedStdByTpSl = !isVirtualRecord(resolvedFinishedTrade) ? checkTakeProfitAndStopLoss(resolvedSnapshot) : false;
           if (!stoppedStdByTpSl && isAutoTradingRef.current && selectedStrategyRef.current.id === 'smc_structure_confluence' && !isPausedAwaitingSignalRef.current) {
-            if (!isVirtual && isAwaitingBrokerSettlement(tradeSymbol)) {
-              deferredSmcReentryRef.current[tradeSymbol] = {
-                direction: tradeDir,
-                symbolName: lockedInfo.symbolName,
-                createdAt: Date.now(),
-              };
-            } else {
+            if (secondInCandle >= 58) {
               pending59sReentryMarketsRef.current.add(tradeSymbol);
               setTimeout(() => {
                 pending59sReentryMarketsRef.current.delete(tradeSymbol);
                 if (!isAutoTradingRef.current || selectedStrategyRef.current.id !== 'smc_structure_confluence' || isPausedAwaitingSignalRef.current) return;
-                if (isAwaitingBrokerSettlement(tradeSymbol)) return;
                 if (checkTakeProfitAndStopLoss(tradeRecordsRef.current)) return;
                 if (activeTradeRef.current || activeTradesRef.current.size > 0 || isExecutingTradeRef.current || isTradePendingRef.current) return;
                 marketPendingBreaksRef.current[tradeSymbol] = null;
                 if (tradeSymbol === paramsRef.current.symbol) pendingStructureBreakRef.current = null;
                 const curSec = Math.floor(Date.now() / 1000);
-                const symC = tradeSymbol === paramsRef.current.symbol ? candlesRef.current : marketCandlesRef.current[tradeSymbol];
-                const curEpoch = symC && symC.length > 0 ? symC[symC.length - 1].epoch : (curSec - (curSec % 60));
-                lastExecutedCandleEpochRef.current = curEpoch;
-                marketLastExecutedCandleEpochRef.current[tradeSymbol] = curEpoch;
+                const wallEpoch = curSec - (curSec % 60);
+                lastExecutedCandleEpochRef.current = wallEpoch;
+                marketLastExecutedCandleEpochRef.current[tradeSymbol] = wallEpoch;
                 const smcNow = tradeSymbol === paramsRef.current.symbol ? latestSmcResultRef.current : marketSmcRef.current[tradeSymbol];
                 const trendDir = smcNow?.currentTrend === 'BEARISH' ? 'PUT' : (smcNow?.currentTrend === 'BULLISH' ? 'CALL' : null);
                 const chosenType: 'CALL' | 'PUT' = trendDir || tradeDir || lastTradeDirectionRef.current || 'CALL';
@@ -6462,7 +6440,7 @@ export default function App() {
     finalizeSettlement(cachedQuote ?? latestCandleClose ?? entryBarrier);
   }, [handleTradeCompleted, appId, account]);
 
-  // Check and execute trade ONLY when a valid Break of Structure (BOS) or Change of Character (CHoCH) break occurs and candle timer reaches 58 seconds
+  // Check and execute trade ONLY when a valid Break of Structure (BOS) or Change of Character (CHoCH) break occurs and candle timer reaches 59 seconds
   const checkAndExecuteSmcBreak = useCallback(
     (smcInput?: SmcAnalysisResult | null) => {
       if (!isAutoTradingRef.current) return;
@@ -6525,7 +6503,7 @@ export default function App() {
         return runningSyms.size;
       };
 
-      if (!isIndiv && (getRunningTradesCount() > 0 || isExecutingTradeRef.current || isTradePendingRef.current || isAwaitingBrokerSettlement())) return;
+      if (!isIndiv && (getRunningTradesCount() > 0 || isExecutingTradeRef.current || isTradePendingRef.current)) return;
 
       const nowSec = Math.floor(Date.now() / 1000);
       const secondInCandle = nowSec % 60;
@@ -6538,8 +6516,8 @@ export default function App() {
         return;
       }
 
-      // Prevent arming or executing if we already executed a trade on this candle in global mode
-      if (!isIndiv && lastExecutedCandleEpochRef.current === primaryLatestCandleEpoch) {
+      // Prevent arming or executing if we already executed a trade on this 59s candle in global mode
+      if (!isIndiv && lastExecutedCandleEpochRef.current === wallCandleEpoch) {
         return;
       }
 
@@ -6558,7 +6536,6 @@ export default function App() {
       if (isLockedInPostMartingale && activeLockedMarket) {
         // Active Post-Martingale cycle in progress on this market!
         // MUST STAY on this market until Post-Martingale completes or wins!
-        // All other volatilities are strictly locked out.
         symbolsToScan = [activeLockedMarket.symbol];
       } else if (isIndiv) {
         symbolsToScan = selectedMarketsRef.current.length > 0 ? selectedMarketsRef.current : [paramsRef.current.symbol];
@@ -6584,22 +6561,187 @@ export default function App() {
           )
         : new Set<string>();
 
-      // Next-Candle Execution for Locked Market during active Post-Martingale cycle:
+      // STRICT 59-SECOND EXECUTION GATE:
+      // During 00s..58s, ONLY scan & arm forming BOS/CHoCH breakouts (never execute before 59s).
+      if (secondInCandle < 59) {
+        const secTo59 = 59 - secondInCandle;
+
+        if (isLockedInPostMartingale && activeLockedMarket && !isTradeRunningOnSymbol(activeLockedMarket.symbol)) {
+          const lockedDef = VOLATILITY_MARKETS.find((m) => m.symbol === activeLockedMarket.symbol) || {
+            shortName: activeLockedMarket.symbol,
+          };
+          setBotStatusMessage(
+            `[${lockedDef.shortName} Recovery Queued]: Next Post-Martingale attempt waiting for Candle 59s (in ${secTo59}s)...`
+          );
+          return;
+        }
+
+        for (const sym of symbolsToScan) {
+          const existingPending =
+            marketPendingBreaksRef.current[sym] ||
+            (sym === paramsRef.current.symbol ? pendingStructureBreakRef.current : null);
+
+          if (existingPending) {
+            const minSig = isIndiv
+              ? (marketMinNextSignalCandleEpochRef.current[sym] || autoTraderStartCandleEpochRef.current || 0)
+              : (minNextSignalCandleEpochRef.current || 0);
+            if ((minSig > 0 && existingPending.candleEpoch < minSig) || (wallCandleEpoch - existingPending.candleEpoch > 60)) {
+              marketPendingBreaksRef.current[sym] = null;
+              if (sym === paramsRef.current.symbol) pendingStructureBreakRef.current = null;
+            } else {
+              continue;
+            }
+          }
+
+          if (isIndiv && marketMartingaleStatesRef.current[sym]?.isPausedAwaitingSignal === false && activeNextCandleMartingaleSyms.has(sym)) {
+            continue;
+          }
+
+          const candlesList = sym === paramsRef.current.symbol ? candlesRef.current : marketCandlesRef.current[sym];
+          if (!candlesList || candlesList.length < 5) continue;
+          const latestCandle = candlesList[candlesList.length - 1];
+          const closedCandle = candlesList[candlesList.length - 2];
+          const latestCandleEpoch = latestCandle.epoch;
+
+          if (isIndiv) {
+            if (isTradeRunningOnSymbol(sym)) continue;
+            if (marketLastExecutedCandleEpochRef.current[sym] === wallCandleEpoch) continue;
+          } else {
+            if (isTradeRunningOnSymbol(sym)) continue;
+            if (lastExecutedCandleEpochRef.current === wallCandleEpoch) continue;
+          }
+
+          const smc =
+            (sym === paramsRef.current.symbol ? (smcInput || latestSmcResultRef.current) : marketSmcRef.current[sym]) ||
+            (candlesList.length >= 10 ? calculateSMC(candlesList, smcConfigRef.current) : null);
+          if (!smc) continue;
+
+          const currentQuote =
+            sym === paramsRef.current.symbol && ticksRef.current.length > 0
+              ? ticksRef.current[ticksRef.current.length - 1].quote
+              : (marketTicksRef.current[sym]?.quote ?? latestCandle.close);
+
+          const minSignalEpoch = isIndiv
+            ? Math.max(autoTraderStartCandleEpochRef.current, marketMinNextSignalCandleEpochRef.current[sym] || 0)
+            : Math.max(autoTraderStartCandleEpochRef.current, minNextSignalCandleEpochRef.current);
+
+          const mState = isIndiv ? marketMartingaleStatesRef.current[sym] : null;
+          const validStructures = (smc.structures || []).filter((s) => {
+            if (s.type !== 'BOS' && s.type !== 'CHoCH') return false;
+            if (s.direction !== 'bullish' && s.direction !== 'bearish') return false;
+            if (tradedStructureIdsRef.current.has(s.id)) return false;
+
+            const isCurrentOrJustClosed =
+              s.breakTime === latestCandleEpoch ||
+              s.breakTime === wallCandleEpoch ||
+              (closedCandle.epoch >= wallCandleEpoch - 60 && s.breakTime === closedCandle.epoch);
+            if (!isCurrentOrJustClosed) return false;
+
+            if (minSignalEpoch > 0 && s.breakTime < minSignalEpoch) return false;
+            if (isIndiv) {
+              if (mState?.isPausedAwaitingSignal) {
+                const minAllowed = marketMinNextSignalCandleEpochRef.current[sym] || autoTraderStartCandleEpochRef.current || 0;
+                if (minAllowed > 0 && s.breakTime < minAllowed) return false;
+              }
+            } else if (isPausedAwaitingSignalRef.current) {
+              const minAllowed = minNextSignalCandleEpochRef.current || autoTraderStartCandleEpochRef.current || 0;
+              if (minAllowed > 0 && s.breakTime < minAllowed) return false;
+            }
+            return true;
+          });
+
+          const mDef = VOLATILITY_MARKETS.find((m) => m.symbol === sym) || { name: sym, shortName: sym };
+          let formingBreak: {
+            id: string;
+            type: 'BOS' | 'CHoCH';
+            direction: 'bullish' | 'bearish';
+            level: number;
+            breakTime: number;
+          } | null = null;
+
+          const detectedStruct =
+            validStructures.find((s) => s.breakTime === latestCandleEpoch || s.breakTime === wallCandleEpoch) ||
+            validStructures[validStructures.length - 1];
+          if (detectedStruct) {
+            formingBreak = {
+              id: detectedStruct.id,
+              type: detectedStruct.type,
+              direction: detectedStruct.direction,
+              level: detectedStruct.level,
+              breakTime: wallCandleEpoch,
+            };
+          }
+
+          const pauseMinSig = isIndiv ? (marketMinNextSignalCandleEpochRef.current[sym] || 0) : minNextSignalCandleEpochRef.current;
+          const isEligibleForLiveBreak = !pauseMinSig || wallCandleEpoch >= pauseMinSig;
+
+          if (!formingBreak && smc.activeSwingHigh && typeof smc.activeSwingHigh.price === 'number' && currentQuote > smc.activeSwingHigh.price && isEligibleForLiveBreak) {
+            const liveHighId = `live-break-high-${sym}-${smc.activeSwingHigh.time}-${smc.activeSwingHigh.price.toFixed(4)}`;
+            const swingHighId = `${sym}-swing-high-${smc.activeSwingHigh.time}-${smc.activeSwingHigh.price.toFixed(4)}`;
+            if (!tradedStructureIdsRef.current.has(liveHighId) && !tradedStructureIdsRef.current.has(swingHighId)) {
+              const tag: 'BOS' | 'CHoCH' = smc.currentTrend === 'BEARISH' ? 'CHoCH' : 'BOS';
+              formingBreak = {
+                id: liveHighId,
+                type: tag,
+                direction: 'bullish',
+                level: smc.activeSwingHigh.price,
+                breakTime: wallCandleEpoch,
+              };
+            }
+          }
+
+          if (!formingBreak && smc.activeSwingLow && typeof smc.activeSwingLow.price === 'number' && currentQuote < smc.activeSwingLow.price && isEligibleForLiveBreak) {
+            const liveLowId = `live-break-low-${sym}-${smc.activeSwingLow.time}-${smc.activeSwingLow.price.toFixed(4)}`;
+            const swingLowId = `${sym}-swing-low-${smc.activeSwingLow.time}-${smc.activeSwingLow.price.toFixed(4)}`;
+            if (!tradedStructureIdsRef.current.has(liveLowId) && !tradedStructureIdsRef.current.has(swingLowId)) {
+              const tag: 'BOS' | 'CHoCH' = smc.currentTrend === 'BULLISH' ? 'CHoCH' : 'BOS';
+              formingBreak = {
+                id: liveLowId,
+                type: tag,
+                direction: 'bearish',
+                level: smc.activeSwingLow.price,
+                breakTime: wallCandleEpoch,
+              };
+            }
+          }
+
+          if (formingBreak) {
+            const pendingObj = {
+              id: formingBreak.id,
+              type: formingBreak.type,
+              direction: formingBreak.direction,
+              level: formingBreak.level,
+              candleEpoch: wallCandleEpoch,
+              detectedTime: nowSec,
+              symbol: sym,
+              symbolName: mDef.name,
+            };
+            marketPendingBreaksRef.current[sym] = pendingObj;
+            if (sym === paramsRef.current.symbol) {
+              pendingStructureBreakRef.current = pendingObj;
+            }
+            setBotStatusMessage(
+              `[${mDef.shortName} ${secondInCandle}s/60s]: ${formingBreak.type} (${formingBreak.direction.toUpperCase()} @ ${formingBreak.level.toFixed(2)}) detected. Waiting for Candle 59s (in ${secTo59}s)...`
+            );
+          }
+        }
+        return;
+      }
+
+      // === AT CANDLE 59 SECONDS (secondInCandle >= 59) ===
+      // Priority 0a: 59s Execution for Locked Market during active Post-Martingale cycle:
       if (
         activeLockedMarket &&
         !isPausedAwaitingSignalRef.current
       ) {
         const lockedSym = activeLockedMarket.symbol;
         if (isTradeRunningOnSymbol(lockedSym)) return;
-        const lockedCandles = lockedSym === paramsRef.current.symbol ? candlesRef.current : marketCandlesRef.current[lockedSym];
-        const lockedCandleEpoch = lockedCandles && lockedCandles.length > 0
-          ? lockedCandles[lockedCandles.length - 1].epoch
-          : wallCandleEpoch;
-        if (secondInCandle <= 45 && lastExecutedCandleEpochRef.current !== lockedCandleEpoch) {
-          lastExecutedCandleEpochRef.current = lockedCandleEpoch;
-          marketLastExecutedCandleEpochRef.current[lockedSym] = lockedCandleEpoch;
+        if (lastExecutedCandleEpochRef.current !== wallCandleEpoch) {
+          lastExecutedCandleEpochRef.current = wallCandleEpoch;
+          marketLastExecutedCandleEpochRef.current[lockedSym] = wallCandleEpoch;
           marketPendingBreaksRef.current[lockedSym] = null;
           if (lockedSym === paramsRef.current.symbol) pendingStructureBreakRef.current = null;
+          delete deferredSmcReentryRef.current[lockedSym];
 
           const mDef = VOLATILITY_MARKETS.find((m) => m.symbol === lockedSym) || {
             name: activeLockedMarket.symbolName || lockedSym,
@@ -6625,27 +6767,23 @@ export default function App() {
           );
 
           setBotStatusMessage(
-            `[${mDef.shortName} Next Candle]: Post-Martingale attempt ${attemptNum}/${maxAttempts} executing immediately on next candle (1-min ${chosenType} @ $${currentStake.toFixed(2)}${isVirtual ? ' [Virtual Flat Stake]' : ''}). Holding on ${mDef.shortName} until post-martingale completes...`
+            `[${mDef.shortName} 59s Entry]: Post-Martingale attempt ${attemptNum}/${maxAttempts} executing at 59s (1-min ${chosenType} @ $${currentStake.toFixed(2)}${isVirtual ? ' [Virtual Flat Stake]' : ''}). Settles at 59s...`
           );
           executeTrade(chosenType, currentStake, undefined, lockedSym, mDef.name);
           return;
         }
       }
 
-      // Next-Candle Martingale Execution for Individual Multi-Market:
-      if (isIndiv && secondInCandle <= 45) {
+      // Priority 0b: 59s Martingale Execution for Individual Multi-Market:
+      if (isIndiv) {
         const maxConcurrent = Math.max(1, paramsRef.current.maxConcurrentTrades || 1);
         const pauseLimit = Math.max(1, paramsRef.current.pauseLossThreshold ?? 2);
         for (const sym of symbolsToScan) {
           const currentActiveCount = getRunningTradesCount();
           if (currentActiveCount >= maxConcurrent) break;
 
-          if (isAwaitingBrokerSettlement(sym) || isTradeRunningOnSymbol(sym)) continue;
-          const symCandles = sym === paramsRef.current.symbol ? candlesRef.current : marketCandlesRef.current[sym];
-          const symCandleEpoch = symCandles && symCandles.length > 0
-            ? symCandles[symCandles.length - 1].epoch
-            : wallCandleEpoch;
-          if (marketLastExecutedCandleEpochRef.current[sym] === symCandleEpoch) continue;
+          if (isTradeRunningOnSymbol(sym)) continue;
+          if (marketLastExecutedCandleEpochRef.current[sym] === wallCandleEpoch) continue;
 
           const mState = marketMartingaleStatesRef.current[sym];
           if (
@@ -6654,9 +6792,10 @@ export default function App() {
             !mState.isPausedAwaitingSignal &&
             (mState.cycleLossCount || 0) < pauseLimit
           ) {
-            marketLastExecutedCandleEpochRef.current[sym] = symCandleEpoch;
+            marketLastExecutedCandleEpochRef.current[sym] = wallCandleEpoch;
             marketPendingBreaksRef.current[sym] = null;
             if (sym === paramsRef.current.symbol) pendingStructureBreakRef.current = null;
+            delete deferredSmcReentryRef.current[sym];
 
             const mDef = VOLATILITY_MARKETS.find((m) => m.symbol === sym) || {
               name: sym,
@@ -6672,7 +6811,7 @@ export default function App() {
             const maxAttempts = pauseLimit;
 
             setBotStatusMessage(
-              `[${mDef.shortName} Next Candle]: Independent Martingale attempt ${attemptNum}/${maxAttempts} executing immediately on next candle (1-min ${chosenType} @ $${currentStake.toFixed(2)})...`
+              `[${mDef.shortName} 59s Entry]: Independent Martingale attempt ${attemptNum}/${maxAttempts} executing at 59s (1-min ${chosenType} @ $${currentStake.toFixed(2)})...`
             );
             executeTrade(chosenType, currentStake, undefined, sym, mDef.name);
           } else if (
@@ -6691,18 +6830,46 @@ export default function App() {
         }
       }
 
+      // Priority 0c: Any deferred re-entry queued from a late Case 1 broker correction waits until 59s:
+      for (const sym of symbolsToScan) {
+        const deferred = deferredSmcReentryRef.current[sym];
+        if (!deferred) continue;
+        delete deferredSmcReentryRef.current[sym];
+        if ((Date.now() - deferred.createdAt) >= 90000) continue;
+        if (isPausedAwaitingSignalRef.current) continue;
+        if (isIndiv && marketMartingaleStatesRef.current[sym]?.isPausedAwaitingSignal) continue;
+        if (isTradeRunningOnSymbol(sym)) continue;
+        if (isIndiv && marketLastExecutedCandleEpochRef.current[sym] === wallCandleEpoch) continue;
+        if (!isIndiv && lastExecutedCandleEpochRef.current === wallCandleEpoch) continue;
+        if (checkTakeProfitAndStopLoss(tradeRecordsRef.current)) return;
+
+        marketLastExecutedCandleEpochRef.current[sym] = wallCandleEpoch;
+        if (!isIndiv) lastExecutedCandleEpochRef.current = wallCandleEpoch;
+        marketPendingBreaksRef.current[sym] = null;
+        if (sym === paramsRef.current.symbol) pendingStructureBreakRef.current = null;
+        const smcNow = sym === paramsRef.current.symbol ? latestSmcResultRef.current : marketSmcRef.current[sym];
+        const trendDir = smcNow?.currentTrend === 'BEARISH' ? 'PUT' : (smcNow?.currentTrend === 'BULLISH' ? 'CALL' : null);
+        const chosenType: 'CALL' | 'PUT' = trendDir || deferred.direction || lastTradeDirectionRef.current || 'CALL';
+        const nextStakeNow = isIndiv ? calculateCurrentStake(undefined, undefined, sym) : calculateCurrentStake();
+        const targetDef = VOLATILITY_MARKETS.find((m) => m.symbol === sym) || { name: deferred.symbolName, shortName: sym };
+        setBotStatusMessage(
+          `[${targetDef.shortName} 59s Re-Entry]: Loss confirmed → Opening next trade at 59s (${chosenType} @ $${nextStakeNow.toFixed(2)})...`
+        );
+        executeTrade(chosenType, nextStakeNow, undefined, sym, targetDef.name);
+        if (!isIndiv) return;
+      }
+
       const unfulfilledMartingales = isIndiv
         ? Array.from(activeNextCandleMartingaleSyms).filter(
             (s) => !isTradeRunningOnSymbol(s)
           ).length
         : 0;
 
-      // Step 1: Check armed breaks and execute IMMEDIATELY when the breaking candle closes
+      // Step 1 (at 59s): Check armed breaks and execute IMMEDIATELY at 59s
       for (const sym of symbolsToScan) {
         const candlesList = sym === paramsRef.current.symbol ? candlesRef.current : marketCandlesRef.current[sym];
         if (!candlesList || candlesList.length < 2) continue;
         const latestCandle = candlesList[candlesList.length - 1];
-        const closedCandle = candlesList[candlesList.length - 2];
         const latestCandleEpoch = latestCandle.epoch;
 
         if (isIndiv) {
@@ -6715,11 +6882,11 @@ export default function App() {
             continue;
           }
 
-          if (isAwaitingBrokerSettlement(sym) || isTradeRunningOnSymbol(sym)) continue;
-          if (marketLastExecutedCandleEpochRef.current[sym] === latestCandleEpoch) continue;
+          if (isTradeRunningOnSymbol(sym)) continue;
+          if (marketLastExecutedCandleEpochRef.current[sym] === wallCandleEpoch) continue;
         } else {
-          if (isAwaitingBrokerSettlement(sym) || isTradeRunningOnSymbol(sym)) continue;
-          if (lastExecutedCandleEpochRef.current === latestCandleEpoch) continue;
+          if (isTradeRunningOnSymbol(sym)) continue;
+          if (lastExecutedCandleEpochRef.current === wallCandleEpoch) continue;
         }
 
         const pending =
@@ -6744,49 +6911,45 @@ export default function App() {
           }
         }
 
-        // Still inside the forming breaking candle: keep waiting until it closes
-        if (pending.candleEpoch >= latestCandleEpoch) {
-          continue;
-        }
-
-        // Discard stale pending breaks older than the immediately closed candle
-        if (latestCandleEpoch - pending.candleEpoch > 60) {
+        // Discard stale pending breaks older than 1 candle
+        if (wallCandleEpoch - pending.candleEpoch > 60) {
           marketPendingBreaksRef.current[sym] = null;
           if (sym === paramsRef.current.symbol) pendingStructureBreakRef.current = null;
           continue;
         }
 
-        // The breaking candle JUST CLOSED (closedCandle.epoch === pending.candleEpoch)!
-        const targetClosedCandle =
-          candlesList.find((c) => c.epoch === pending.candleEpoch) || closedCandle;
         const mDef = VOLATILITY_MARKETS.find((m) => m.symbol === sym) || { name: sym, shortName: sym };
         const smc =
           (sym === paramsRef.current.symbol ? (smcInput || latestSmcResultRef.current) : marketSmcRef.current[sym]) ||
           (candlesList.length >= 10 ? calculateSMC(candlesList, smcConfigRef.current) : null);
 
-        const isClosedBeyondLevel =
-          Boolean(targetClosedCandle) &&
-          (pending.direction === 'bullish'
-            ? targetClosedCandle.close > pending.level
-            : targetClosedCandle.close < pending.level);
-        const matchingClosedEvent = (smc?.structures || []).find(
+        const currentQuote =
+          sym === paramsRef.current.symbol && ticksRef.current.length > 0
+            ? ticksRef.current[ticksRef.current.length - 1].quote
+            : (marketTicksRef.current[sym]?.quote ?? latestCandle.close);
+
+        const isBrokenAt59s =
+          pending.direction === 'bullish'
+            ? currentQuote > pending.level
+            : currentQuote < pending.level;
+        const matchingEvent = (smc?.structures || []).find(
           (s) =>
-            s.breakTime === pending.candleEpoch &&
+            (s.breakTime === pending.candleEpoch || s.breakTime === wallCandleEpoch || s.breakTime === latestCandleEpoch) &&
             s.direction === pending.direction &&
             !tradedStructureIdsRef.current.has(s.id)
         );
 
-        if (isClosedBeyondLevel || matchingClosedEvent) {
+        if (isBrokenAt59s || matchingEvent) {
           if (isIndiv) {
-            marketLastExecutedCandleEpochRef.current[sym] = latestCandleEpoch;
+            marketLastExecutedCandleEpochRef.current[sym] = wallCandleEpoch;
           } else {
-            lastExecutedCandleEpochRef.current = latestCandleEpoch;
+            lastExecutedCandleEpochRef.current = wallCandleEpoch;
           }
           const chosenType: 'CALL' | 'PUT' = pending.direction === 'bullish' ? 'CALL' : 'PUT';
           const currentStake = isIndiv
             ? calculateCurrentStake(undefined, undefined, sym)
             : calculateCurrentStake();
-          const breakId = matchingClosedEvent?.id || pending.id;
+          const breakId = matchingEvent?.id || pending.id;
           tradedStructureIdsRef.current.add(pending.id);
           tradedStructureIdsRef.current.add(breakId);
           marketPendingBreaksRef.current[sym] = null;
@@ -6795,7 +6958,7 @@ export default function App() {
           const smcExpiryMin = Math.max(1, Math.round(paramsRef.current.duration || 1));
           const smcSettleLabel = smcExpiryMin > 1 ? `${smcExpiryMin - 1}m 59s` : '59s';
           setBotStatusMessage(
-            `[${mDef.shortName} Candle Closed]: ${pending.type} (${pending.direction.toUpperCase()} @ ${pending.level.toFixed(2)}) closed at ${targetClosedCandle.close.toFixed(2)}! Executing ${smcExpiryMin}-min ${chosenType} ($${currentStake.toFixed(2)}) immediately (settles at ${smcSettleLabel})...`
+            `[${mDef.shortName} 59s Execution]: ${pending.type} (${pending.direction.toUpperCase()} @ ${pending.level.toFixed(2)}) confirmed at 59s (${currentQuote.toFixed(2)})! Executing ${smcExpiryMin}-min ${chosenType} ($${currentStake.toFixed(2)}) now (settles at ${smcSettleLabel})...`
           );
           executeTrade(chosenType, currentStake, breakId, sym, mDef.name);
           if (!isIndiv) {
@@ -6803,16 +6966,16 @@ export default function App() {
           }
           continue;
         } else {
-          // Candle wicked past level mid-candle but closed back inside: clear armed state without burning the swing level
+          // Price wicked past level mid-candle but pulled back inside by 59s: clear armed state without burning the swing level
           marketPendingBreaksRef.current[sym] = null;
           if (sym === paramsRef.current.symbol) pendingStructureBreakRef.current = null;
           setBotStatusMessage(
-            `[${mDef.shortName} Candle Closed]: ${pending.type} wick rejected (closed ${targetClosedCandle.close.toFixed(2)} inside ${pending.level.toFixed(2)}). Waiting for confirmed candle-close break...`
+            `[${mDef.shortName} 59s Check]: ${pending.type} wick rejected at 59s (${currentQuote.toFixed(2)} inside ${pending.level.toFixed(2)}). Waiting for next signal...`
           );
         }
       }
 
-      // Step 2: Scan for confirmed candle-close BOS/CHoCH breaks OR arm newly forming candle breaks
+      // Step 2 (at 59s): Execute any fresh BOS/CHoCH break occurring right at 59s
       for (const sym of symbolsToScan) {
         const candlesList = sym === paramsRef.current.symbol ? candlesRef.current : marketCandlesRef.current[sym];
         if (!candlesList || candlesList.length < 5) continue;
@@ -6830,11 +6993,11 @@ export default function App() {
             continue;
           }
 
-          if (isAwaitingBrokerSettlement(sym) || isTradeRunningOnSymbol(sym)) continue;
-          if (marketLastExecutedCandleEpochRef.current[sym] === latestCandleEpoch) continue;
+          if (isTradeRunningOnSymbol(sym)) continue;
+          if (marketLastExecutedCandleEpochRef.current[sym] === wallCandleEpoch) continue;
         } else {
-          if (isAwaitingBrokerSettlement(sym) || isTradeRunningOnSymbol(sym)) continue;
-          if (lastExecutedCandleEpochRef.current === latestCandleEpoch) continue;
+          if (isTradeRunningOnSymbol(sym)) continue;
+          if (lastExecutedCandleEpochRef.current === wallCandleEpoch) continue;
         }
 
         if (marketPendingBreaksRef.current[sym]) continue;
@@ -6861,11 +7024,11 @@ export default function App() {
           if (s.direction !== 'bullish' && s.direction !== 'bearish') return false;
           if (tradedStructureIdsRef.current.has(s.id)) return false;
 
-          // Only consider the currently forming candle or the immediately closed candle
-          const isCurrentOrJustClosed =
+          const isCurrentOrRecent =
+            s.breakTime === wallCandleEpoch ||
             s.breakTime === latestCandleEpoch ||
-            (closedCandle.epoch === latestCandleEpoch - 60 && s.breakTime === closedCandle.epoch);
-          if (!isCurrentOrJustClosed) return false;
+            (closedCandle.epoch >= wallCandleEpoch - 60 && s.breakTime === closedCandle.epoch);
+          if (!isCurrentOrRecent) return false;
 
           if (minSignalEpoch > 0 && s.breakTime < minSignalEpoch) return false;
 
@@ -6885,113 +7048,72 @@ export default function App() {
         });
 
         const mDef = VOLATILITY_MARKETS.find((m) => m.symbol === sym) || { name: sym, shortName: sym };
+        const pauseMinSig = isIndiv ? (marketMinNextSignalCandleEpochRef.current[sym] || 0) : minNextSignalCandleEpochRef.current;
+        const isEligibleForLiveBreak = !pauseMinSig || wallCandleEpoch >= pauseMinSig;
 
-        // Priority 1: A breaking candle JUST CLOSED (breakTime === closedCandle.epoch) -> execute immediately!
-        const justClosedBreak = validStructures.find(
-          (s) => closedCandle.epoch === latestCandleEpoch - 60 && s.breakTime === closedCandle.epoch
-        );
+        let breakAt59s: {
+          id: string;
+          type: 'BOS' | 'CHoCH';
+          direction: 'bullish' | 'bearish';
+          level: number;
+        } | null = validStructures[validStructures.length - 1] || null;
 
-        if (justClosedBreak) {
-          const chosenType: 'CALL' | 'PUT' = justClosedBreak.direction === 'bullish' ? 'CALL' : 'PUT';
+        if (!breakAt59s && smc.activeSwingHigh && typeof smc.activeSwingHigh.price === 'number' && currentQuote > smc.activeSwingHigh.price && isEligibleForLiveBreak) {
+          const liveHighId = `live-break-high-${sym}-${smc.activeSwingHigh.time}-${smc.activeSwingHigh.price.toFixed(4)}`;
+          const swingHighId = `${sym}-swing-high-${smc.activeSwingHigh.time}-${smc.activeSwingHigh.price.toFixed(4)}`;
+          if (!tradedStructureIdsRef.current.has(liveHighId) && !tradedStructureIdsRef.current.has(swingHighId)) {
+            const tag: 'BOS' | 'CHoCH' = smc.currentTrend === 'BEARISH' ? 'CHoCH' : 'BOS';
+            breakAt59s = {
+              id: liveHighId,
+              type: tag,
+              direction: 'bullish',
+              level: smc.activeSwingHigh.price,
+            };
+          }
+        }
+
+        if (!breakAt59s && smc.activeSwingLow && typeof smc.activeSwingLow.price === 'number' && currentQuote < smc.activeSwingLow.price && isEligibleForLiveBreak) {
+          const liveLowId = `live-break-low-${sym}-${smc.activeSwingLow.time}-${smc.activeSwingLow.price.toFixed(4)}`;
+          const swingLowId = `${sym}-swing-low-${smc.activeSwingLow.time}-${smc.activeSwingLow.price.toFixed(4)}`;
+          if (!tradedStructureIdsRef.current.has(liveLowId) && !tradedStructureIdsRef.current.has(swingLowId)) {
+            const tag: 'BOS' | 'CHoCH' = smc.currentTrend === 'BULLISH' ? 'CHoCH' : 'BOS';
+            breakAt59s = {
+              id: liveLowId,
+              type: tag,
+              direction: 'bearish',
+              level: smc.activeSwingLow.price,
+            };
+          }
+        }
+
+        if (breakAt59s) {
+          const chosenType: 'CALL' | 'PUT' = breakAt59s.direction === 'bullish' ? 'CALL' : 'PUT';
           const currentStake = isIndiv
             ? calculateCurrentStake(undefined, undefined, sym)
             : calculateCurrentStake();
           if (isIndiv) {
-            marketLastExecutedCandleEpochRef.current[sym] = latestCandleEpoch;
+            marketLastExecutedCandleEpochRef.current[sym] = wallCandleEpoch;
           } else {
-            lastExecutedCandleEpochRef.current = latestCandleEpoch;
+            lastExecutedCandleEpochRef.current = wallCandleEpoch;
           }
-          tradedStructureIdsRef.current.add(justClosedBreak.id);
+          tradedStructureIdsRef.current.add(breakAt59s.id);
           marketPendingBreaksRef.current[sym] = null;
           if (sym === paramsRef.current.symbol) pendingStructureBreakRef.current = null;
 
           const smcExpiryMin = Math.max(1, Math.round(paramsRef.current.duration || 1));
           const smcSettleLabel = smcExpiryMin > 1 ? `${smcExpiryMin - 1}m 59s` : '59s';
           setBotStatusMessage(
-            `[${mDef.shortName} Candle Closed]: ${justClosedBreak.type} (${justClosedBreak.direction.toUpperCase()} @ ${justClosedBreak.level.toFixed(2)}) closed! Executing ${smcExpiryMin}-min ${chosenType} ($${currentStake.toFixed(2)}) immediately (settles at ${smcSettleLabel})...`
+            `[${mDef.shortName} 59s Execution]: ${breakAt59s.type} (${breakAt59s.direction.toUpperCase()} @ ${breakAt59s.level.toFixed(2)}) confirmed at 59s! Executing ${smcExpiryMin}-min ${chosenType} ($${currentStake.toFixed(2)}) now (settles at ${smcSettleLabel})...`
           );
-          executeTrade(chosenType, currentStake, justClosedBreak.id, sym, mDef.name);
+          executeTrade(chosenType, currentStake, breakAt59s.id, sym, mDef.name);
           if (!isIndiv) {
             return;
           }
           continue;
         }
-
-        // Priority 2: Break forming on current candle -> arm and wait for candle to close (NEVER execute mid-candle or at 58s!)
-        let formingBreak: {
-          id: string;
-          type: 'BOS' | 'CHoCH';
-          direction: 'bullish' | 'bearish';
-          level: number;
-          breakTime: number;
-        } | null = null;
-
-        const formingStructure = validStructures.find((s) => s.breakTime === latestCandleEpoch);
-        if (formingStructure) {
-          formingBreak = {
-            id: formingStructure.id,
-            type: formingStructure.type,
-            direction: formingStructure.direction,
-            level: formingStructure.level,
-            breakTime: formingStructure.breakTime,
-          };
-        }
-
-        const pauseMinSig = isIndiv ? (marketMinNextSignalCandleEpochRef.current[sym] || 0) : minNextSignalCandleEpochRef.current;
-        const isEligibleForLiveBreak = !pauseMinSig || latestCandleEpoch >= pauseMinSig;
-
-        if (!formingBreak && smc.activeSwingHigh && typeof smc.activeSwingHigh.price === 'number' && currentQuote > smc.activeSwingHigh.price && isEligibleForLiveBreak) {
-          const liveHighId = `live-break-high-${sym}-${smc.activeSwingHigh.time}-${smc.activeSwingHigh.price.toFixed(4)}`;
-          const swingHighId = `${sym}-swing-high-${smc.activeSwingHigh.time}-${smc.activeSwingHigh.price.toFixed(4)}`;
-          if (!tradedStructureIdsRef.current.has(liveHighId) && !tradedStructureIdsRef.current.has(swingHighId)) {
-            const tag: 'BOS' | 'CHoCH' = smc.currentTrend === 'BEARISH' ? 'CHoCH' : 'BOS';
-            formingBreak = {
-              id: liveHighId,
-              type: tag,
-              direction: 'bullish',
-              level: smc.activeSwingHigh.price,
-              breakTime: latestCandleEpoch,
-            };
-          }
-        }
-
-        if (!formingBreak && smc.activeSwingLow && typeof smc.activeSwingLow.price === 'number' && currentQuote < smc.activeSwingLow.price && isEligibleForLiveBreak) {
-          const liveLowId = `live-break-low-${sym}-${smc.activeSwingLow.time}-${smc.activeSwingLow.price.toFixed(4)}`;
-          const swingLowId = `${sym}-swing-low-${smc.activeSwingLow.time}-${smc.activeSwingLow.price.toFixed(4)}`;
-          if (!tradedStructureIdsRef.current.has(liveLowId) && !tradedStructureIdsRef.current.has(swingLowId)) {
-            const tag: 'BOS' | 'CHoCH' = smc.currentTrend === 'BULLISH' ? 'CHoCH' : 'BOS';
-            formingBreak = {
-              id: liveLowId,
-              type: tag,
-              direction: 'bearish',
-              level: smc.activeSwingLow.price,
-              breakTime: latestCandleEpoch,
-            };
-          }
-        }
-
-        if (formingBreak) {
-          const pendingObj = {
-            id: formingBreak.id,
-            type: formingBreak.type,
-            direction: formingBreak.direction,
-            level: formingBreak.level,
-            candleEpoch: latestCandleEpoch,
-            detectedTime: nowSec,
-            symbol: sym,
-            symbolName: mDef.name,
-          };
-          marketPendingBreaksRef.current[sym] = pendingObj;
-          if (sym === paramsRef.current.symbol) {
-            pendingStructureBreakRef.current = pendingObj;
-          }
-          setBotStatusMessage(
-            `[${mDef.shortName} ${secondInCandle}s/60s]: ${formingBreak.type} (${formingBreak.direction.toUpperCase()} @ ${formingBreak.level.toFixed(2)}) detected. Waiting for candle to close before entry...`
-          );
-        }
       }
     },
-    [calculateCurrentStake, executeTrade, getTradeTargetSettleSec, isAwaitingBrokerSettlement, settleOpenTrade]
+    [calculateCurrentStake, checkTakeProfitAndStopLoss, executeTrade, getTradeTargetSettleSec, settleOpenTrade]
   );
 
   // Helper to extract latest Change of Character (CHoCH) direction for any market
@@ -7368,14 +7490,21 @@ export default function App() {
   const triggerPostSettlementExecution = useCallback(
     (sym?: string) => {
       if (!isAutoTradingRef.current) return;
-      if (isAwaitingBrokerSettlement(sym)) return;
 
       if (selectedStrategyRef.current.id === 'continuous_trade') {
+        if (isAwaitingBrokerSettlement(sym)) return;
         checkAndExecuteContinuousTrade();
         return;
       }
 
       if (selectedStrategyRef.current.id === 'smc_structure_confluence') {
+        const curSecNow = Math.floor(Date.now() / 1000);
+        const curSecInCandle = curSecNow % 60;
+        if (curSecInCandle < 59) {
+          // Strictly wait for Candle 59s; checkAndExecuteSmcBreak will arm or execute at 59s
+          checkAndExecuteSmcBreak();
+          return;
+        }
         const isIndiv = individualMultiMarketEnabledRef.current;
         const targetKey = sym && deferredSmcReentryRef.current[sym]
           ? sym
@@ -7386,7 +7515,7 @@ export default function App() {
           delete deferredSmcReentryRef.current[targetKey];
 
           if (
-            (Date.now() - entry.createdAt) < 20000 &&
+            (Date.now() - entry.createdAt) < 90000 &&
             !isPausedAwaitingSignalRef.current &&
             (!isIndiv || !marketMartingaleStatesRef.current[targetKey]?.isPausedAwaitingSignal) &&
             !checkTakeProfitAndStopLoss(tradeRecordsRef.current)
@@ -7397,11 +7526,9 @@ export default function App() {
             if (!symOccupied) {
               marketPendingBreaksRef.current[targetKey] = null;
               if (targetKey === paramsRef.current.symbol) pendingStructureBreakRef.current = null;
-              const curSec = Math.floor(Date.now() / 1000);
-              const symC = targetKey === paramsRef.current.symbol ? candlesRef.current : marketCandlesRef.current[targetKey];
-              const curEpoch = symC && symC.length > 0 ? symC[symC.length - 1].epoch : (curSec - (curSec % 60));
-              lastExecutedCandleEpochRef.current = curEpoch;
-              marketLastExecutedCandleEpochRef.current[targetKey] = curEpoch;
+              const wallEpoch = curSecNow - curSecInCandle;
+              lastExecutedCandleEpochRef.current = wallEpoch;
+              marketLastExecutedCandleEpochRef.current[targetKey] = wallEpoch;
               const smcNow = targetKey === paramsRef.current.symbol ? latestSmcResultRef.current : marketSmcRef.current[targetKey];
               const trendDir = smcNow?.currentTrend === 'BEARISH' ? 'PUT' : (smcNow?.currentTrend === 'BULLISH' ? 'CALL' : null);
               const chosenType: 'CALL' | 'PUT' = trendDir || entry.direction || lastTradeDirectionRef.current || 'CALL';
@@ -7410,7 +7537,7 @@ export default function App() {
                 : calculateCurrentStake();
               const targetDef = VOLATILITY_MARKETS.find((m) => m.symbol === targetKey) || { name: entry.symbolName, shortName: targetKey };
               setBotStatusMessage(
-                `[${targetDef.shortName} Confirmed Re-Entry]: Official settlement confirmed -> Opening next trade (${chosenType} @ $${nextStakeNow.toFixed(2)})...`
+                `[${targetDef.shortName} 59s Re-Entry]: Opening next trade at 59s (${chosenType} @ $${nextStakeNow.toFixed(2)})...`
               );
               executeTrade(chosenType, nextStakeNow, undefined, targetKey, targetDef.name);
               return;
@@ -7667,13 +7794,13 @@ export default function App() {
             setBotStatusMessage(
               `[${vCountPrefix}Candle: ${secondInCandle}s/60s | $${currentStake.toFixed(2)}${
                 step > 0 ? ` (Step ${step})` : ''
-              }${pauseIndicator}]: ${armedPending.type} (${armedPending.direction.toUpperCase()} @ ${armedPending.level.toFixed(2)}) detected on ${armedPending.symbolName || armedPending.symbol}. Waiting for breaking candle to close before entry...`
+              }${pauseIndicator}]: ${armedPending.type} (${armedPending.direction.toUpperCase()} @ ${armedPending.level.toFixed(2)}) detected on ${armedPending.symbolName || armedPending.symbol}. Waiting for Candle 59s (${Math.max(0, 59 - secondInCandle)}s)...`
             );
           } else if (isMulti) {
             setBotStatusMessage(
               `[${vCountPrefix}Candle: ${secondInCandle}s/60s | $${currentStake.toFixed(2)}${
                 step > 0 ? ` (Step ${step})` : ''
-              }${pauseIndicator}]: Multi-Market Active: Scanning ${activeCount} Volatilities for BOS/CHoCH candle-close breakout...`
+              }${pauseIndicator}]: Multi-Market Active: Scanning ${activeCount} Volatilities for BOS/CHoCH breakouts (executes & settles at 59s)...`
             );
           } else {
             setBotStatusMessage(
